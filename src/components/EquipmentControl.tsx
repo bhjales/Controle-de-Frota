@@ -17,10 +17,15 @@ import {
   Check,
   X,
   Pencil,
-  AlertTriangle
+  AlertTriangle,
+  CalendarRange,
+  Ban,
+  Package,
+  MapPin
 } from 'lucide-react';
-import { Equipment, EquipmentUsage, User as UserType, ConstructionWork } from '../types';
+import { Equipment, EquipmentUsage, User as UserType, ConstructionWork, LogisticsSchedule } from '../types';
 import { FleetStore } from '../store/fleetStore';
+import { formatIsoDateToBR } from '../utils/tripComparison';
 
 interface EquipmentControlProps {
   currentUser: UserType;
@@ -28,9 +33,17 @@ interface EquipmentControlProps {
   equipmentUsages: EquipmentUsage[];
   store: FleetStore;
   works: ConstructionWork[];
+  logisticsSchedules?: LogisticsSchedule[];
 }
 
-export function EquipmentControl({ currentUser, equipments, equipmentUsages, store, works = [] }: EquipmentControlProps) {
+export function EquipmentControl({
+  currentUser,
+  equipments,
+  equipmentUsages,
+  store,
+  works = [],
+  logisticsSchedules = []
+}: EquipmentControlProps) {
   // Navigation internal tabs
   const [internalTab, setInternalTab] = useState<'operation' | 'history' | 'admin'>('operation');
 
@@ -48,11 +61,16 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
   const [type, setType] = useState(''); // Default
   const [initialHours, setInitialHours] = useState<number>(0);
   const [adminWorkId, setAdminWorkId] = useState('');
+  const [hasLogisticsControl, setHasLogisticsControl] = useState<boolean>(false);
   const [adminError, setAdminError] = useState('');
   const [adminSuccess, setAdminSuccess] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
+  const [togglingLogisticsId, setTogglingLogisticsId] = useState<string | null>(null);
+  const [logisticsFeedback, setLogisticsFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Operator check-in states
+  const [selectedScheduleId, setSelectedScheduleId] = useState<string | null>(null);
+  const skipEqAutofillRef = React.useRef(false);
   const [selectedEquipmentId, setSelectedEquipmentId] = useState('');
   const [checkInHours, setCheckInHours] = useState<number | ''>('');
   const [selectedWorkId, setSelectedWorkId] = useState('');
@@ -92,10 +110,20 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
 
   // Pre-fill Km, pre-allocation and hours when equipment changes
   useEffect(() => {
+    if (skipEqAutofillRef.current) {
+      skipEqAutofillRef.current = false;
+      const mach = equipments.find(e => e.id === selectedEquipmentId);
+      if (mach) {
+        setCheckInHours(mach.currentHours);
+      }
+      return;
+    }
+
     if (selectedEquipmentId) {
       const mach = equipments.find(e => e.id === selectedEquipmentId);
       if (mach) {
         setCheckInHours(mach.currentHours);
+        if (selectedScheduleId) return;
         if (mach.workId) {
           setSelectedWorkId(mach.workId);
           const matchedWork = works.find(w => w.id === mach.workId);
@@ -112,13 +140,62 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
           setReason('');
         }
       }
-    } else {
+    } else if (!selectedScheduleId) {
       setCheckInHours('');
       setSelectedWorkId('');
       setOrigin('Central de Maquinário (Geral)');
       setReason('');
     }
-  }, [selectedEquipmentId, equipments, works]);
+  }, [selectedEquipmentId, equipments, works, selectedScheduleId]);
+
+  const scheduledLogisticsForOperator = React.useMemo(() => {
+    const linkedIds = new Set(
+      equipmentUsages.map(u => u.logisticsScheduleId).filter((id): id is string => Boolean(id))
+    );
+    return logisticsSchedules
+      .filter(s => {
+        const isEquipment = s.assetType === 'equipment' || Boolean(s.equipmentId);
+        if (!isEquipment) return false;
+        if (s.scheduleStatus !== 'programado' && s.scheduleStatus !== 'em_andamento') return false;
+        if (linkedIds.has(s.id)) return false;
+        return currentUser.role === 'admin' || s.driverId === currentUser.id;
+      })
+      .sort((a, b) => a.startDate.localeCompare(b.startDate));
+  }, [logisticsSchedules, equipmentUsages, currentUser]);
+
+  const handleSelectScheduledEquipment = (sched: LogisticsSchedule) => {
+    setOpError('');
+    setOpSuccess('');
+    skipEqAutofillRef.current = true;
+    setSelectedScheduleId(sched.id);
+
+    const eqId = sched.equipmentId || '';
+    const mach = equipments.find(e => e.id === eqId);
+    const isAuthorized = currentUser.role === 'admin' || currentUser.authorizedAssetIds?.includes(eqId);
+    if (mach && mach.status === 'available' && isAuthorized) {
+      setSelectedEquipmentId(mach.id);
+      setCheckInHours(mach.currentHours);
+    } else {
+      setSelectedEquipmentId('');
+      setCheckInHours('');
+    }
+
+    setSelectedWorkId(sched.workId || '');
+    const destName = sched.workName || sched.destinationLabel;
+    const origName = sched.originWorkName || sched.originLabel || 'Central de Maquinário (Geral)';
+    setOrigin(
+      sched.originCity
+        ? `${origName} (${sched.originCity}${sched.originState ? `/${sched.originState}` : ''})`
+        : origName
+    );
+    setReason(
+      sched.cargoDescription
+        ? `Logística: ${sched.cargoDescription} — ${destName}`
+        : `Operação programada: ${destName}`
+    );
+    setObservations(sched.notes || '');
+    setShowCheckInForm(true);
+  };
 
   // Active usage for the current logged-in driver/operator
   const activeUsage = equipmentUsages.find(
@@ -135,6 +212,7 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
     setType(eq.type);
     setInitialHours(eq.currentHours);
     setAdminWorkId(eq.workId || '');
+    setHasLogisticsControl(Boolean(eq.hasLogisticsControl));
     setAdminError('');
     setAdminSuccess('');
     setShowAddForm(true);
@@ -151,8 +229,23 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
     setType('');
     setInitialHours(0);
     setAdminWorkId('');
+    setHasLogisticsControl(false);
     setAdminError('');
     setAdminSuccess('');
+  };
+
+  const handleToggleEquipmentLogistics = async (eqId: string, enabled: boolean) => {
+    setLogisticsFeedback(null);
+    setTogglingLogisticsId(eqId);
+    try {
+      const res = await store.toggleEquipmentLogisticsControl(eqId, enabled);
+      setLogisticsFeedback({
+        type: res.success && res.synced ? 'success' : 'error',
+        text: res.message
+      });
+    } finally {
+      setTogglingLogisticsId(null);
+    }
   };
 
   // Handle equipment registration
@@ -180,7 +273,8 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
         type: type,
         currentHours: Number(initialHours) || 0,
         workId: matchedWork?.id,
-        workName: matchedWork?.name
+        workName: matchedWork?.name,
+        hasLogisticsControl
       };
 
       store.updateEquipment(updatedEquipment);
@@ -198,7 +292,8 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
         type: type,
         currentHours: Number(initialHours) || 0,
         workId: matchedWork?.id,
-        workName: matchedWork?.name
+        workName: matchedWork?.name,
+        hasLogisticsControl
       });
 
       if (res.success) {
@@ -210,6 +305,7 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
         setYear(new Date().getFullYear());
         setInitialHours(0);
         setAdminWorkId('');
+        setHasLogisticsControl(false);
         setTimeout(() => setAdminSuccess(''), 4000);
       } else {
         setAdminError(res.message);
@@ -357,11 +453,12 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
       origin: origin.trim(),
       reason: reason.trim(),
       observations: finalObservations
-    }, selectedWorkId || undefined);
+    }, selectedWorkId || undefined, selectedScheduleId || undefined);
 
     if (res.success) {
       setOpSuccess(res.message);
       // Clean up operator check-in forms
+      setSelectedScheduleId(null);
       setSelectedEquipmentId('');
       setCheckInHours('');
       setSelectedWorkId('');
@@ -705,6 +802,67 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
                   </button>
                 )}
               </div>
+
+              {/* Scheduled Logistics Operations for Equipment */}
+              {scheduledLogisticsForOperator.length > 0 && (
+                <div className="bg-white border border-blue-200 rounded-3xl p-5 sm:p-6 space-y-3 shadow-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center gap-2">
+                      <CalendarRange className="w-4 h-4 text-blue-600 shrink-0" />
+                      <div>
+                        <h4 className="text-sm font-bold text-slate-900">
+                          Programações de Logística para Maquinários ({scheduledLogisticsForOperator.length})
+                        </h4>
+                        <p className="text-xs text-slate-500">
+                          Clique em uma programação abaixo para preencher o check-in do maquinário automaticamente.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {scheduledLogisticsForOperator.map(sched => {
+                      const isSelected = selectedScheduleId === sched.id;
+                      const destText = sched.isThirdPartyRental
+                        ? `Locado: ${sched.thirdPartyName || sched.destinationLabel}`
+                        : sched.workName || sched.destinationLabel;
+                      return (
+                        <button
+                          key={sched.id}
+                          type="button"
+                          onClick={() => handleSelectScheduledEquipment(sched)}
+                          className={`text-left p-4 rounded-2xl border transition-all cursor-pointer space-y-2 ${
+                            isSelected
+                              ? 'bg-blue-50 border-blue-500 ring-1 ring-blue-500'
+                              : 'bg-slate-50/70 border-slate-200 hover:bg-white hover:border-blue-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900 truncate">
+                              {sched.equipmentNameModel || sched.vehicleModelPlate}
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold text-blue-700 shrink-0 tabular-nums">
+                              {formatIsoDateToBR(sched.startDate)} → {formatIsoDateToBR(sched.endDate)}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-700 flex items-center gap-1.5 truncate">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">
+                              {sched.originCity || 'Base'}/{sched.originState || 'TO'} → <strong>{destText}</strong> ({sched.destinationCity}/{sched.destinationState})
+                            </span>
+                          </div>
+                          {sched.cargoDescription && (
+                            <div className="text-[11px] text-slate-500 flex items-center gap-1.5 truncate">
+                              <Package className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              <span className="truncate">{sched.cargoDescription}</span>
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* DYNAMIC CHECK-IN SLIDER FORM */}
               {showCheckInForm && (
@@ -1429,6 +1587,67 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
                   </select>
                   <p className="text-[10px] text-slate-400 mt-1 font-medium">Define a obra vinculada a este equipamento para controle de horímetro, ou escolha Geral.</p>
                 </div>
+
+                {/* Controle de Logística */}
+                <div className="space-y-2.5 md:col-span-4 bg-slate-50 border border-slate-200/80 p-4 rounded-2xl">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-[11px] uppercase font-bold tracking-wider text-slate-700">
+                        Controle de Logística *
+                      </label>
+                      <p className="text-[11px] text-slate-500 font-medium">
+                        Este maquinário possuirá controle de logística (programação em obras/cidades, locação para terceiros, mapa e calendário)?
+                      </p>
+                    </div>
+                    <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-md border self-start sm:self-center whitespace-nowrap ${
+                      hasLogisticsControl
+                        ? 'bg-blue-50 text-blue-700 border-blue-200'
+                        : 'bg-white text-slate-500 border-slate-200'
+                    }`}>
+                      {hasLogisticsControl ? 'Sim, possui controle' : 'Não possui controle'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setHasLogisticsControl(true)}
+                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
+                        hasLogisticsControl
+                          ? 'bg-white border-blue-600 text-blue-950 shadow-xs ring-1 ring-blue-600'
+                          : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <CalendarRange className={`w-4 h-4 ${hasLogisticsControl ? 'text-blue-600' : 'text-slate-400'}`} />
+                        <div className="text-left">
+                          <span className="block font-bold">Sim, possui Controle de Logística</span>
+                          <span className="text-[10px] font-normal text-slate-500">Habilita agenda de destinos, obras e locações</span>
+                        </div>
+                      </div>
+                      {hasLogisticsControl && <span className="text-blue-600 font-bold text-xs">Selecionado</span>}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setHasLogisticsControl(false)}
+                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-between transition-all cursor-pointer ${
+                        !hasLogisticsControl
+                          ? 'bg-white border-slate-700 text-slate-900 shadow-xs ring-1 ring-slate-700'
+                          : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Ban className={`w-4 h-4 ${!hasLogisticsControl ? 'text-slate-700' : 'text-slate-400'}`} />
+                        <div className="text-left">
+                          <span className="block font-bold">Não possui Controle de Logística</span>
+                          <span className="text-[10px] font-normal text-slate-500">Uso padrão apenas com check-in/check-out de horímetro</span>
+                        </div>
+                      </div>
+                      {!hasLogisticsControl && <span className="text-slate-700 font-bold text-xs">Selecionado</span>}
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {adminError && (
@@ -1480,6 +1699,26 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
             </div>
           </div>
 
+          {/* Logistics toggle feedback */}
+          {logisticsFeedback && (
+            <div
+              className={`rounded-2xl p-4 border text-xs font-semibold flex items-start justify-between gap-3 ${
+                logisticsFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              <span>{logisticsFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setLogisticsFeedback(null)}
+                className="text-current opacity-70 hover:opacity-100 font-bold cursor-pointer shrink-0"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           {/* Equipment Admin Control List Grid */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             {filteredEquipmentsForAdmin.map((mach) => (
@@ -1523,6 +1762,26 @@ export function EquipmentControl({ currentUser, equipments, equipmentUsages, sto
                   <div className="flex justify-between">
                     <span>Horas Totais:</span>
                     <strong className="text-amber-600 font-bold">{mach.currentHours.toFixed(1)} h</strong>
+                  </div>
+                  <div className="flex justify-between items-center pt-1 border-t border-slate-100">
+                    <span>Logística:</span>
+                    <button
+                      type="button"
+                      disabled={togglingLogisticsId === mach.id}
+                      onClick={() => handleToggleEquipmentLogistics(mach.id, !mach.hasLogisticsControl)}
+                      title="Clique para ativar ou desativar o Controle de Logística"
+                      className={`font-sans text-xs font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                        mach.hasLogisticsControl
+                          ? 'text-blue-700 hover:text-blue-900'
+                          : 'text-slate-400 hover:text-slate-700'
+                      }`}
+                    >
+                      {togglingLogisticsId === mach.id
+                        ? 'Salvando...'
+                        : mach.hasLogisticsControl
+                        ? 'Ativo'
+                        : 'Não possui'}
+                    </button>
                   </div>
                 </div>
 

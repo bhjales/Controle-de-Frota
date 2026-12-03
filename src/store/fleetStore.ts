@@ -205,7 +205,16 @@ export class FleetStore {
       if (suppliers !== null) this.suppliers = suppliers as Supplier[];
       if (fuelInflows !== null) this.fuelInflows = fuelInflows as FuelInflow[];
       if (fuelDispenses !== null) this.fuelDispenses = fuelDispenses as FuelDispense[];
-      if (logisticsSchedules !== null) this.logisticsSchedules = logisticsSchedules as LogisticsSchedule[];
+      if (logisticsSchedules !== null) {
+        this.logisticsSchedules = (logisticsSchedules as LogisticsSchedule[]).map(s => ({
+          ...s,
+          assetType: s.assetType || (s.equipmentId ? 'equipment' : 'vehicle'),
+          vehicleId: s.vehicleId || '',
+          vehicleModelPlate: s.vehicleModelPlate || s.equipmentNameModel || '',
+          equipmentId: s.equipmentId || undefined,
+          equipmentNameModel: s.equipmentNameModel || undefined,
+        }));
+      }
       
       const vData = vehicles as Vehicle[] | null;
       const eData = equipments as Equipment[] | null;
@@ -248,7 +257,12 @@ export class FleetStore {
           };
         });
       }
-      if (eData !== null) this.equipments = eData;
+      if (eData !== null) {
+        this.equipments = eData.map(e => ({
+          ...e,
+          hasLogisticsControl: Boolean(e.hasLogisticsControl),
+        }));
+      }
 
       // Consistency check: ensure only assets in active trips/usages are marked as in_use
       let needsSync = false;
@@ -360,6 +374,7 @@ export class FleetStore {
             if (copy.equipmentId && !equipmentIds.has(copy.equipmentId)) {
               copy.equipmentId = null;
             }
+            copy.logisticsScheduleId = copy.logisticsScheduleId || null;
             if (copy.checkIn && copy.checkIn.photo) {
               copy.checkIn.photo = '';
             }
@@ -370,11 +385,18 @@ export class FleetStore {
 
           // Clean up logistics_schedules relation keys
           if (table === 'logistics_schedules') {
+            copy.assetType = copy.assetType || (copy.equipmentId ? 'equipment' : 'vehicle');
             if (copy.driverId && !userIds.has(copy.driverId)) {
               copy.driverId = null;
             }
-            if (copy.vehicleId && !vehicleIds.has(copy.vehicleId)) {
+            if (copy.assetType === 'equipment' || !copy.vehicleId || !vehicleIds.has(copy.vehicleId)) {
               copy.vehicleId = null;
+            }
+            if (!copy.equipmentId || !equipmentIds.has(copy.equipmentId)) {
+              copy.equipmentId = null;
+              copy.equipmentNameModel = null;
+            } else {
+              copy.equipmentNameModel = copy.equipmentNameModel || null;
             }
             if (!copy.complementVehicleId || !vehicleIds.has(copy.complementVehicleId)) {
               copy.complementVehicleId = null;
@@ -403,20 +425,30 @@ export class FleetStore {
           ? await this.upsertVehicleWithColumnFallback(sanitized, false)
           : await supabase.from(table).upsert(sanitized);
 
-      if (error && (table === 'trips' || table === 'logistics_schedules')) {
-        const optionalTripOrLogisticsCols = [
+      if (
+        error &&
+        (table === 'trips' ||
+          table === 'logistics_schedules' ||
+          table === 'equipments' ||
+          table === 'equipment_usages')
+      ) {
+        const optionalCols = [
           'complementVehicleId',
           'complementVehicleModelPlate',
           'logisticsScheduleId',
           'plannedSnapshot',
+          'assetType',
+          'equipmentId',
+          'equipmentNameModel',
+          'hasLogisticsControl',
         ];
         let attempts = 0;
-        while (error && attempts < 6) {
+        while (error && attempts < 8) {
           attempts++;
           const msg = error.message || '';
           const match = msg.match(/Could not find the '([^']+)' column/i);
           const missingCol = match?.[1];
-          if (!missingCol || !optionalTripOrLogisticsCols.includes(missingCol) || excludedForTable.includes(missingCol)) {
+          if (!missingCol || !optionalCols.includes(missingCol) || excludedForTable.includes(missingCol)) {
             break;
           }
           excludedForTable.push(missingCol);
@@ -1560,6 +1592,7 @@ export class FleetStore {
 
     const newEquipment: Equipment = {
       ...equipmentData,
+      hasLogisticsControl: Boolean(equipmentData.hasLogisticsControl),
       id: idUpper,
       status: 'available',
       createdAt: new Date().toISOString()
@@ -1571,7 +1604,11 @@ export class FleetStore {
   }
 
   public updateEquipment(updatedEquipment: Equipment) {
-    this.equipments = this.equipments.map(e => e.id === updatedEquipment.id ? updatedEquipment : e);
+    const normalized: Equipment = {
+      ...updatedEquipment,
+      hasLogisticsControl: Boolean(updatedEquipment.hasLogisticsControl),
+    };
+    this.equipments = this.equipments.map(e => e.id === normalized.id ? normalized : e);
     this.saveState();
   }
 
@@ -1691,7 +1728,12 @@ export class FleetStore {
     return { success: true, message: 'Equipamento excluído com sucesso.' };
   }
 
-  public checkInEquipment(equipmentId: string, details: Omit<EquipmentCheckInDetails, 'time'>, workId?: string): { success: boolean, message: string } {
+  public checkInEquipment(
+    equipmentId: string,
+    details: Omit<EquipmentCheckInDetails, 'time'>,
+    workId?: string,
+    logisticsScheduleId?: string
+  ): { success: boolean, message: string } {
     if (!this.currentUser) {
       return { success: false, message: 'É necessário estar autenticado para operar equipamentos.' };
     }
@@ -1714,7 +1756,11 @@ export class FleetStore {
     equipment.status = 'in_use';
     equipment.currentHours = details.hours;
 
-    const finalWorkId = equipment.workId || workId;
+    const matchedSchedule = logisticsScheduleId
+      ? this.logisticsSchedules.find(s => s.id === logisticsScheduleId)
+      : undefined;
+
+    const finalWorkId = matchedSchedule?.workId || equipment.workId || workId;
     const matchedWork = finalWorkId ? this.works.find(w => w.id === finalWorkId) : undefined;
 
     const newUsage: EquipmentUsage = {
@@ -1724,6 +1770,7 @@ export class FleetStore {
       operatorEmail: this.currentUser.email,
       equipmentId: equipment.id,
       equipmentNameModel: `${equipment.brand} ${equipment.model} (${equipment.id})`,
+      logisticsScheduleId: matchedSchedule?.id,
       status: 'active',
       workId: matchedWork?.id,
       workName: matchedWork?.name,
@@ -1736,8 +1783,22 @@ export class FleetStore {
 
     this.equipmentUsages.unshift(newUsage);
     this.equipments = this.equipments.map(e => e.id === equipmentId ? equipment : e);
+
+    if (matchedSchedule) {
+      this.logisticsSchedules = this.logisticsSchedules.map(s =>
+        s.id === matchedSchedule.id && s.scheduleStatus !== 'cancelado'
+          ? { ...s, scheduleStatus: 'em_andamento' }
+          : s
+      );
+    }
+
     this.saveState();
-    return { success: true, message: 'Operação de maquinário registrada! Checklist inicial OK.' };
+    return {
+      success: true,
+      message: matchedSchedule
+        ? 'Operação vinculada à Logística registrada! Programação em andamento.'
+        : 'Operação de maquinário registrada! Checklist inicial OK.'
+    };
   }
 
   public checkOutEquipment(usageId: string, details: Omit<EquipmentCheckOutDetails, 'time'>): { success: boolean, message: string } {
@@ -1775,8 +1836,22 @@ export class FleetStore {
     };
 
     this.equipmentUsages[usageIndex] = updatedUsage;
+
+    if (usage.logisticsScheduleId) {
+      this.logisticsSchedules = this.logisticsSchedules.map(s =>
+        s.id === usage.logisticsScheduleId && s.scheduleStatus !== 'cancelado'
+          ? { ...s, scheduleStatus: 'concluido' }
+          : s
+      );
+    }
+
     this.saveState();
-    return { success: true, message: `Check-out de maquinário concluído! Total: ${hoursWorked} horas trabalhadas.` };
+    return {
+      success: true,
+      message: usage.logisticsScheduleId
+        ? `Check-out concluído e programação logística marcada como Concluída! Total: ${hoursWorked} h.`
+        : `Check-out de maquinário concluído! Total: ${hoursWorked} horas trabalhadas.`
+    };
   }
 
   public deleteEquipmentUsage(usageId: string): { success: boolean, message: string } {
@@ -1788,6 +1863,13 @@ export class FleetStore {
       if (equipment) {
         equipment.status = 'available';
         this.equipments = this.equipments.map(e => e.id === equipment.id ? equipment : e);
+      }
+      if (usage.logisticsScheduleId) {
+        this.logisticsSchedules = this.logisticsSchedules.map(s =>
+          s.id === usage.logisticsScheduleId && s.scheduleStatus === 'em_andamento'
+            ? { ...s, scheduleStatus: 'programado' }
+            : s
+        );
       }
     }
 
@@ -2429,8 +2511,73 @@ export class FleetStore {
     }
   }
 
+  public async toggleEquipmentLogisticsControl(equipmentId: string, enabled: boolean): Promise<{ success: boolean; synced: boolean; message: string }> {
+    const equipment = this.equipments.find(e => e.id === equipmentId);
+    if (!equipment) return { success: false, synced: false, message: 'Maquinário não encontrado.' };
+
+    const previousFlag = Boolean(equipment.hasLogisticsControl);
+    const flag = Boolean(enabled);
+    const updatedEquipment: Equipment = { ...equipment, hasLogisticsControl: flag };
+    this.equipments = this.equipments.map(e => (e.id === equipmentId ? updatedEquipment : e));
+    this.persistLocalState();
+    this.triggerListeners();
+
+    try {
+      const { data, error } = await supabase
+        .from('equipments')
+        .update({ hasLogisticsControl: flag })
+        .eq('id', equipmentId)
+        .select('id');
+
+      let finalError = error;
+      if (!finalError && (!data || data.length === 0)) {
+        const workIds = new Set(this.works.map(w => w.id));
+        const copy: Record<string, any> = { ...updatedEquipment };
+        delete copy.maintenanceHistory;
+        if (copy.workId && !workIds.has(copy.workId)) copy.workId = null;
+        const upsertRes = await supabase.from('equipments').upsert(copy);
+        finalError = upsertRes.error;
+      }
+
+      if (finalError) {
+        this.equipments = this.equipments.map(e =>
+          e.id === equipmentId ? { ...e, hasLogisticsControl: previousFlag } : e
+        );
+        this.persistLocalState();
+        this.triggerListeners();
+        return {
+          success: false,
+          synced: false,
+          message: `Falha ao atualizar Controle de Logística do maquinário no Supabase (${equipment.id}): ${finalError.message}. Execute o bloco de atualização em 'supabase-schema.sql' no SQL Editor do Supabase.`
+        };
+      }
+
+      this.updatePreviousState('equipments');
+      return {
+        success: true,
+        synced: true,
+        message: flag
+          ? `Controle de Logística ativado para o maquinário ${equipment.id} (${equipment.brand} ${equipment.model}).`
+          : `Controle de Logística desativado para o maquinário ${equipment.id}.`
+      };
+    } catch (e: any) {
+      this.equipments = this.equipments.map(e =>
+        e.id === equipmentId ? { ...e, hasLogisticsControl: previousFlag } : e
+      );
+      this.persistLocalState();
+      this.triggerListeners();
+      return {
+        success: false,
+        synced: false,
+        message: `Erro ao sincronizar Controle de Logística do maquinário com o Supabase (${equipment.id}): ${e?.message || e}`
+      };
+    }
+  }
+
   public addLogisticsSchedule(data: {
-    vehicleId: string;
+    assetType?: 'vehicle' | 'equipment';
+    vehicleId?: string;
+    equipmentId?: string;
     complementVehicleId?: string;
     allocationType?: LogisticsAllocationType;
     scheduleStatus?: LogisticsScheduleStatus;
@@ -2451,29 +2598,42 @@ export class FleetStore {
     driverId?: string;
     notes?: string;
   }): { success: boolean; message: string; schedule?: LogisticsSchedule } {
-    const vehicle = this.vehicles.find(v => v.id === data.vehicleId);
-    if (!vehicle) {
-      return { success: false, message: 'Veículo selecionado não encontrado.' };
-    }
-    if (vehicle.isComplement) {
-      return {
-        success: false,
-        message: 'Um complemento (carroceria) não pode ser agendado isoladamente como veículo principal. Selecione um veículo trator e acople o complemento.'
-      };
-    }
+    const assetType: 'vehicle' | 'equipment' = data.assetType || (data.equipmentId ? 'equipment' : 'vehicle');
+
+    let vehicle: Vehicle | undefined;
     let complementVehicle: Vehicle | undefined;
-    if (data.complementVehicleId && data.complementVehicleId.trim()) {
-      complementVehicle = this.vehicles.find(v => v.id === data.complementVehicleId);
-      if (!complementVehicle) {
-        return { success: false, message: 'Complemento selecionado não encontrado.' };
+    let equipment: Equipment | undefined;
+
+    if (assetType === 'equipment') {
+      equipment = this.equipments.find(e => e.id === data.equipmentId);
+      if (!equipment) {
+        return { success: false, message: 'Maquinário selecionado não encontrado.' };
       }
-      if (!complementVehicle.isComplement) {
-        return { success: false, message: 'O ativo selecionado como complemento não está cadastrado como carroceria/complemento.' };
+    } else {
+      vehicle = this.vehicles.find(v => v.id === data.vehicleId);
+      if (!vehicle) {
+        return { success: false, message: 'Veículo selecionado não encontrado.' };
       }
-      if (complementVehicle.id === vehicle.id) {
-        return { success: false, message: 'O veículo principal e o complemento não podem ser iguais.' };
+      if (vehicle.isComplement) {
+        return {
+          success: false,
+          message: 'Um complemento (carroceria) não pode ser agendado isoladamente como veículo principal. Selecione um veículo trator e acople o complemento.'
+        };
+      }
+      if (data.complementVehicleId && data.complementVehicleId.trim()) {
+        complementVehicle = this.vehicles.find(v => v.id === data.complementVehicleId);
+        if (!complementVehicle) {
+          return { success: false, message: 'Complemento selecionado não encontrado.' };
+        }
+        if (!complementVehicle.isComplement) {
+          return { success: false, message: 'O ativo selecionado como complemento não está cadastrado como carroceria/complemento.' };
+        }
+        if (complementVehicle.id === vehicle.id) {
+          return { success: false, message: 'O veículo principal e o complemento não podem ser iguais.' };
+        }
       }
     }
+
     if (!data.startDate || !data.endDate) {
       return { success: false, message: 'Informe as datas inicial e final da programação.' };
     }
@@ -2494,10 +2654,16 @@ export class FleetStore {
     const matchedDestWork = data.workId ? this.works.find(w => w.id === data.workId) : undefined;
     const matchedDriver = data.driverId ? this.users.find(u => u.id === data.driverId) : undefined;
 
+    const eqLabel = equipment ? `${equipment.brand} ${equipment.model} (${equipment.id})` : '';
+    const vehLabel = vehicle ? `${vehicle.brand} ${vehicle.model} (${vehicle.plate})` : eqLabel;
+
     const newSchedule: LogisticsSchedule = {
       id: `log-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      vehicleId: vehicle.id,
-      vehicleModelPlate: `${vehicle.brand} ${vehicle.model} (${vehicle.plate})`,
+      assetType,
+      vehicleId: vehicle ? vehicle.id : '',
+      vehicleModelPlate: vehLabel,
+      equipmentId: equipment?.id,
+      equipmentNameModel: equipment ? eqLabel : undefined,
       complementVehicleId: complementVehicle?.id,
       complementVehicleModelPlate: complementVehicle
         ? `${complementVehicle.brand} ${complementVehicle.model} (${complementVehicle.plate})`
@@ -2531,9 +2697,11 @@ export class FleetStore {
     this.saveState();
     return {
       success: true,
-      message: complementVehicle
-        ? `Programação logística registrada para ${vehicle.plate} + Complemento ${complementVehicle.plate}!`
-        : `Programação logística registrada para ${vehicle.plate}!`,
+      message: equipment
+        ? `Programação logística registrada para o maquinário ${equipment.id} (${equipment.brand} ${equipment.model})!`
+        : complementVehicle
+        ? `Programação logística registrada para ${vehicle!.plate} + Complemento ${complementVehicle.plate}!`
+        : `Programação logística registrada para ${vehicle!.plate}!`,
       schedule: newSchedule
     };
   }
@@ -2545,24 +2713,35 @@ export class FleetStore {
       return { success: false, message: 'A data final não pode ser anterior à data inicial.' };
     }
 
-    const vehicle = this.vehicles.find(v => v.id === updated.vehicleId);
-    if (vehicle?.isComplement) {
-      return {
-        success: false,
-        message: 'Um complemento (carroceria) não pode ser programado isoladamente como veículo principal.'
-      };
-    }
+    const assetType: 'vehicle' | 'equipment' = updated.assetType || (updated.equipmentId ? 'equipment' : 'vehicle');
+    let vehicle: Vehicle | undefined;
     let complementVehicle: Vehicle | undefined;
-    if (updated.complementVehicleId && updated.complementVehicleId.trim()) {
-      complementVehicle = this.vehicles.find(v => v.id === updated.complementVehicleId);
-      if (!complementVehicle) {
-        return { success: false, message: 'Complemento selecionado não encontrado.' };
+    let equipment: Equipment | undefined;
+
+    if (assetType === 'equipment') {
+      equipment = this.equipments.find(e => e.id === updated.equipmentId);
+      if (!equipment) {
+        return { success: false, message: 'Maquinário selecionado não encontrado.' };
       }
-      if (!complementVehicle.isComplement) {
-        return { success: false, message: 'O ativo selecionado como complemento não é uma carroceria/complemento.' };
+    } else {
+      vehicle = this.vehicles.find(v => v.id === updated.vehicleId);
+      if (vehicle?.isComplement) {
+        return {
+          success: false,
+          message: 'Um complemento (carroceria) não pode ser programado isoladamente como veículo principal.'
+        };
       }
-      if (vehicle && complementVehicle.id === vehicle.id) {
-        return { success: false, message: 'O veículo principal e o complemento não podem ser iguais.' };
+      if (updated.complementVehicleId && updated.complementVehicleId.trim()) {
+        complementVehicle = this.vehicles.find(v => v.id === updated.complementVehicleId);
+        if (!complementVehicle) {
+          return { success: false, message: 'Complemento selecionado não encontrado.' };
+        }
+        if (!complementVehicle.isComplement) {
+          return { success: false, message: 'O ativo selecionado como complemento não é uma carroceria/complemento.' };
+        }
+        if (vehicle && complementVehicle.id === vehicle.id) {
+          return { success: false, message: 'O veículo principal e o complemento não podem ser iguais.' };
+        }
       }
     }
 
@@ -2570,14 +2749,24 @@ export class FleetStore {
     const matchedDestWork = updated.workId ? this.works.find(w => w.id === updated.workId) : undefined;
     const matchedDriver = updated.driverId ? this.users.find(u => u.id === updated.driverId) : undefined;
 
+    const eqLabel = equipment ? `${equipment.brand} ${equipment.model} (${equipment.id})` : (updated.equipmentNameModel || '');
+    const vehLabel = vehicle ? `${vehicle.brand} ${vehicle.model} (${vehicle.plate})` : (assetType === 'equipment' ? eqLabel : updated.vehicleModelPlate);
+
     const sanitized: LogisticsSchedule = {
       ...updated,
+      assetType,
       allocationType: updated.allocationType || 'uso_programado',
-      vehicleModelPlate: vehicle ? `${vehicle.brand} ${vehicle.model} (${vehicle.plate})` : updated.vehicleModelPlate,
-      complementVehicleId: complementVehicle?.id || undefined,
-      complementVehicleModelPlate: complementVehicle
-        ? `${complementVehicle.brand} ${complementVehicle.model} (${complementVehicle.plate})`
-        : undefined,
+      vehicleId: assetType === 'equipment' ? '' : (vehicle?.id || updated.vehicleId),
+      vehicleModelPlate: vehLabel,
+      equipmentId: assetType === 'equipment' ? (equipment?.id || updated.equipmentId) : undefined,
+      equipmentNameModel: assetType === 'equipment' ? eqLabel : undefined,
+      complementVehicleId: assetType === 'equipment' ? undefined : (complementVehicle?.id || undefined),
+      complementVehicleModelPlate:
+        assetType === 'equipment'
+          ? undefined
+          : complementVehicle
+          ? `${complementVehicle.brand} ${complementVehicle.model} (${complementVehicle.plate})`
+          : undefined,
       isThirdPartyRental: Boolean(updated.isThirdPartyRental || updated.allocationType === 'terceiros'),
       thirdPartyName: (updated.isThirdPartyRental || updated.allocationType === 'terceiros') ? updated.thirdPartyName?.trim() : undefined,
       workId: matchedDestWork?.id,

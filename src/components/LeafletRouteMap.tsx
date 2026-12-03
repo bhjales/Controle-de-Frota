@@ -282,7 +282,7 @@ export function LeafletRouteMap({
     const lSig = logisticsSchedules
       .map(
         s =>
-          `${s.id}:${s.scheduleStatus}:${s.originWorkId || ''}:${s.originCity || ''}:${s.originState || ''}:${s.workId || ''}:${s.destinationCity || ''}:${s.destinationState || ''}:${s.destinationLabel}:${s.vehicleModelPlate}:${s.complementVehicleModelPlate || ''}:${s.startDate}:${s.endDate}:${s.driverName || ''}:${s.cargoDescription || ''}`
+          `${s.id}:${s.assetType || ''}:${s.equipmentId || ''}:${s.scheduleStatus}:${s.originWorkId || ''}:${s.originCity || ''}:${s.originState || ''}:${s.workId || ''}:${s.destinationCity || ''}:${s.destinationState || ''}:${s.destinationLabel}:${s.equipmentNameModel || s.vehicleModelPlate}:${s.complementVehicleModelPlate || ''}:${s.startDate}:${s.endDate}:${s.driverName || ''}:${s.cargoDescription || ''}`
       )
       .join('|');
     return `${wSig}##${tSig}##${lSig}`;
@@ -651,13 +651,15 @@ export function LeafletRouteMap({
         const statusText = LOGISTICS_STATUS_LABEL[sched.scheduleStatus] || sched.scheduleStatus;
         const periodText = `${formatDateBrShort(sched.startDate)} até ${formatDateBrShort(sched.endDate)}`;
 
+        const isEquipment = sched.assetType === 'equipment' || Boolean(sched.equipmentId);
+        const assetTitle = sched.equipmentNameModel || sched.vehicleModelPlate;
         const popupHtml = `
           <div style="min-width:230px;font-family:system-ui,sans-serif;line-height:1.4;color:#0f172a;">
-            <div style="font-weight:800;font-size:13px;color:#5b21b6;margin-bottom:4px;">
-              🚚 ${escapeHtml(sched.vehicleModelPlate)}
+            <div style="font-weight:800;font-size:13px;color:${isEquipment ? '#b45309' : '#5b21b6'};margin-bottom:4px;">
+              ${isEquipment ? '🚜 [Maquinário]' : '🚚'} ${escapeHtml(assetTitle)}
             </div>
             ${
-              sched.complementVehicleModelPlate
+              !isEquipment && sched.complementVehicleModelPlate
                 ? `<div style="font-size:11px;font-weight:700;color:#4338ca;margin-bottom:4px;">+ Complemento: ${escapeHtml(sched.complementVehicleModelPlate)}</div>`
                 : ''
             }
@@ -672,12 +674,12 @@ export function LeafletRouteMap({
             </div>
             ${
               sched.driverName
-                ? `<div style="font-size:11px;margin-bottom:2px;"><b>Motorista:</b> ${escapeHtml(sched.driverName)}</div>`
+                ? `<div style="font-size:11px;margin-bottom:2px;"><b>${isEquipment ? 'Operador' : 'Motorista'}:</b> ${escapeHtml(sched.driverName)}</div>`
                 : ''
             }
             ${
               sched.cargoDescription
-                ? `<div style="font-size:11px;color:#334155;"><b>Carga:</b> ${escapeHtml(sched.cargoDescription)}</div>`
+                ? `<div style="font-size:11px;color:#334155;"><b>${isEquipment ? 'Atividade' : 'Carga'}:</b> ${escapeHtml(sched.cargoDescription)}</div>`
                 : ''
             }
           </div>
@@ -886,8 +888,12 @@ export function LeafletRouteMap({
             </div>
           </div>
           <div className="text-sm font-black font-mono text-white truncate">
-            {focusedInfo.schedule.vehicleModelPlate}
-            {focusedInfo.schedule.complementVehicleModelPlate
+            {(focusedInfo.schedule.assetType === 'equipment' || Boolean(focusedInfo.schedule.equipmentId)) && (
+              <span className="text-amber-300 mr-1.5">[Maquinário]</span>
+            )}
+            {focusedInfo.schedule.equipmentNameModel || focusedInfo.schedule.vehicleModelPlate}
+            {!(focusedInfo.schedule.assetType === 'equipment' || Boolean(focusedInfo.schedule.equipmentId)) &&
+            focusedInfo.schedule.complementVehicleModelPlate
               ? ` + ${focusedInfo.schedule.complementVehicleModelPlate}`
               : ''}
           </div>
@@ -903,7 +909,13 @@ export function LeafletRouteMap({
           <div className="text-[11px] font-mono text-slate-300 truncate mt-0.5">
             {formatDateBrShort(focusedInfo.schedule.startDate)} até{' '}
             {formatDateBrShort(focusedInfo.schedule.endDate)}
-            {focusedInfo.schedule.driverName ? ` · Mot.: ${focusedInfo.schedule.driverName}` : ''}
+            {focusedInfo.schedule.driverName
+              ? ` · ${
+                  focusedInfo.schedule.assetType === 'equipment' || Boolean(focusedInfo.schedule.equipmentId)
+                    ? 'Op.'
+                    : 'Mot.'
+                }: ${focusedInfo.schedule.driverName}`
+              : ''}
             {focusedInfo.schedule.cargoDescription ? ` · ${focusedInfo.schedule.cargoDescription}` : ''}
           </div>
         </div>

@@ -5,6 +5,7 @@ import {
   LogisticsScheduleStatus,
   ConstructionWork,
   Vehicle,
+  Equipment,
   User
 } from '../types';
 
@@ -12,6 +13,7 @@ export interface LogisticsReportOptions {
   schedules: LogisticsSchedule[];
   works: ConstructionWork[];
   vehicles: Vehicle[];
+  equipments?: Equipment[];
   currentUser?: User | null;
   monthYearLabel?: string;
   monthStartStr?: string;
@@ -169,7 +171,10 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
   const thirdPartyCount = activeSchedules.filter(
     s => s.isThirdPartyRental || s.allocationType === 'terceiros'
   ).length;
-  const uniqueVehicles = new Set(activeSchedules.map(s => s.vehicleId)).size;
+  const isEqSched = (s: LogisticsSchedule) => s.assetType === 'equipment' || Boolean(s.equipmentId);
+  const uniqueAssets = new Set(
+    activeSchedules.map(s => (isEqSched(s) ? `e:${s.equipmentId}` : `v:${s.vehicleId}`))
+  ).size;
   const uniqueWorks = new Set(activeSchedules.filter(s => Boolean(s.workId)).map(s => s.workId)).size;
   const totalDays = activeSchedules.reduce((acc, s) => acc + getDaysDiff(s.startDate, s.endDate), 0);
 
@@ -201,15 +206,15 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
   doc.roundedRect(c2X, cardY, cardWidth, cardHeight, 2, 2, 'FD');
   doc.setTextColor(100, 116, 139);
   doc.setFontSize(6.5);
-  doc.text('VEÍCULOS & LOCAÇÕES', c2X + 4, cardY + 4.5);
+  doc.text('FROTA, MAQ. & LOCAÇÕES', c2X + 4, cardY + 4.5);
   doc.setTextColor(15, 23, 42);
   doc.setFontSize(10);
-  doc.text(`${uniqueVehicles} veículos mobilizados`, c2X + 4, cardY + 10.5);
+  doc.text(`${uniqueAssets} ativos mobilizados`, c2X + 4, cardY + 10.5);
   doc.setTextColor(124, 58, 237);
   doc.setFontSize(6.5);
   doc.text(`Locados p/ Terceiros: ${thirdPartyCount}`, c2X + 4, cardY + 15);
   doc.setTextColor(100, 116, 139);
-  doc.text('Uso próprio e externo', c2X + 4, cardY + 18.5);
+  doc.text('Veículos e maquinários', c2X + 4, cardY + 18.5);
 
   // Card 3
   const c3X = c2X + cardWidth + cardSpacing;
@@ -250,14 +255,18 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
 
   const scheduleRows = sortedSchedules.map(s => {
     const days = getDaysDiff(s.startDate, s.endDate);
+    const isEq = isEqSched(s);
     const tipoStr = s.isThirdPartyRental
       ? `Terceiros: ${s.thirdPartyName || '-'}`
       : s.workId
       ? 'Obra Vinculada'
       : 'Destino Livre';
-    const vehicleFullStr = s.complementVehicleModelPlate
-      ? `${s.vehicleModelPlate}\n+ Comp.: ${s.complementVehicleModelPlate}`
+    const baseAssetStr = isEq
+      ? `[Maq.] ${s.equipmentNameModel || s.vehicleModelPlate}`
       : s.vehicleModelPlate;
+    const vehicleFullStr = !isEq && s.complementVehicleModelPlate
+      ? `${baseAssetStr}\n+ Comp.: ${s.complementVehicleModelPlate}`
+      : baseAssetStr;
     return [
       `${formatDateBR(s.startDate)} a\n${formatDateBR(s.endDate)}`,
       `${days}d`,
@@ -266,7 +275,7 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
       formatDestText(s),
       tipoStr,
       s.cargoDescription || '-',
-      s.driverName || 'Sem motorista',
+      s.driverName || (isEq ? 'Sem operador' : 'Sem motorista'),
       STATUS_LABELS[s.scheduleStatus] || s.scheduleStatus,
       s.notes || '-',
     ];
@@ -277,12 +286,12 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
     head: [[
       'PERÍODO',
       'DIAS',
-      'VEÍCULO / PLACA',
+      'VEÍCULO / MAQUINÁRIO',
       'ORIGEM',
       'DESTINO / OBRA',
       'VÍNCULO / TERCEIRO',
-      'CARGA',
-      'MOTORISTA',
+      'CARGA / ATIV.',
+      'MOT. / OPER.',
       'STATUS',
       'OBS.',
     ]],
@@ -364,10 +373,13 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
       days: 0,
     };
     entry.count += 1;
+    const baseAsset = isEqSched(s)
+      ? `[Maq.] ${s.equipmentNameModel || s.vehicleModelPlate}`
+      : s.vehicleModelPlate;
     entry.vehicles.add(
-      s.complementVehicleModelPlate
-        ? `${s.vehicleModelPlate} + ${s.complementVehicleModelPlate}`
-        : s.vehicleModelPlate
+      !isEqSched(s) && s.complementVehicleModelPlate
+        ? `${baseAsset} + ${s.complementVehicleModelPlate}`
+        : baseAsset
     );
     entry.days += getDaysDiff(s.startDate, s.endDate);
     destSummaryMap.set(key, entry);
@@ -386,7 +398,7 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
 
   autoTable(doc, {
     startY: startYSec2 + 4,
-    head: [['OBRA / DESTINO', 'CIDADE / UF', 'PROGRAMAÇÕES', 'QTD VEÍCULOS', 'DIAS ALOCADOS', 'VEÍCULOS DESIGNADOS']],
+    head: [['OBRA / DESTINO', 'CIDADE / UF', 'PROGRAMAÇÕES', 'QTD ATIVOS', 'DIAS ALOCADOS', 'ATIVOS DESIGNADOS']],
     body: destRows.length > 0 ? destRows : [['Sem alocações ativas no recorte selecionado', '', '', '', '', '']],
     headStyles: {
       fillColor: [30, 41, 59],
@@ -441,13 +453,17 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
         if (dayMatches.length > 0) {
           const summary = dayMatches
             .map(item => {
-              const plate = item.vehicleModelPlate.match(/\(([^)]+)\)/)?.[1] || item.vehicleModelPlate;
-              const compPlate = item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] || item.complementVehicleModelPlate;
-              const fullPlate = compPlate ? `${plate}+${compPlate}` : plate;
+              const isEq = isEqSched(item);
+              const rawName = item.equipmentNameModel || item.vehicleModelPlate;
+              const plate = rawName.match(/\(([^)]+)\)/)?.[1] || rawName;
+              const compPlate = !isEq
+                ? item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] || item.complementVehicleModelPlate
+                : undefined;
+              const fullPlate = isEq ? `[Maq] ${plate}` : compPlate ? `${plate}+${compPlate}` : plate;
               const dest = item.isThirdPartyRental
                 ? `Locado: ${item.thirdPartyName || item.destinationLabel}`
                 : item.workName || item.destinationLabel;
-              const cargo = item.cargoDescription ? ` [Carga: ${item.cargoDescription}]` : '';
+              const cargo = item.cargoDescription ? ` [${isEq ? 'Ativ.' : 'Carga'}: ${item.cargoDescription}]` : '';
               return `${fullPlate} -> ${dest} (${item.destinationCity}/${item.destinationState})${cargo}`;
             })
             .join(' | ');
@@ -477,7 +493,7 @@ export function exportLogisticsPDF(options: LogisticsReportOptions) {
 
       autoTable(doc, {
         startY: startYSec3 + 4,
-        head: [['DATA', 'QTD VEÍCULOS', 'MOVIMENTAÇÃO E OBRAS PROGRAMADAS NO DIA']],
+        head: [['DATA', 'QTD ATIVOS', 'MOVIMENTAÇÃO E OBRAS PROGRAMADAS NO DIA']],
         body:
           dailyRows.length > 0
             ? dailyRows
@@ -538,11 +554,12 @@ export function exportLogisticsCSV(options: LogisticsReportOptions) {
   lines.push(
     [
       'ID Programacao',
+      'Tipo Ativo',
       'Data Inicio',
       'Data Fim',
       'Duracao (Dias)',
       'Status',
-      'Veiculo / Placa',
+      'Veiculo / Maquinario',
       'Complemento / Carroceria',
       'Origem (Obra / Local)',
       'Municipio Origem',
@@ -553,8 +570,8 @@ export function exportLogisticsCSV(options: LogisticsReportOptions) {
       'Tipo Vinculo',
       'Locado para Terceiros',
       'Empresa / Terceiro',
-      'Descricao da Carga',
-      'Motorista Designado',
+      'Descricao da Carga / Atividade',
+      'Motorista / Operador',
       'Observacoes',
       'Criado Por',
       'Data Cadastro',
@@ -565,6 +582,7 @@ export function exportLogisticsCSV(options: LogisticsReportOptions) {
 
   sortedSchedules.forEach(s => {
     const days = getDaysDiff(s.startDate, s.endDate);
+    const isEq = s.assetType === 'equipment' || Boolean(s.equipmentId);
     const linkType = s.isThirdPartyRental
       ? 'Locação Terceiros'
       : s.workId
@@ -573,12 +591,13 @@ export function exportLogisticsCSV(options: LogisticsReportOptions) {
     lines.push(
       [
         s.id,
+        isEq ? 'Maquinário' : 'Veículo',
         formatDateBR(s.startDate),
         formatDateBR(s.endDate),
         days,
         STATUS_LABELS[s.scheduleStatus] || s.scheduleStatus,
-        s.vehicleModelPlate,
-        s.complementVehicleModelPlate || '',
+        s.equipmentNameModel || s.vehicleModelPlate,
+        !isEq ? (s.complementVehicleModelPlate || '') : '',
         s.originWorkName || s.originLabel || 'Matriz / Base',
         s.originCity || '',
         s.originState || '',

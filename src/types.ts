@@ -90,8 +90,11 @@ export interface CheckOutDetails {
 
 export interface PlannedLogisticsSnapshot {
   scheduleId: string;
+  assetType?: 'vehicle' | 'equipment';
   vehicleId: string;
   vehicleModelPlate: string;
+  equipmentId?: string;
+  equipmentNameModel?: string;
   complementVehicleId?: string;
   complementVehicleModelPlate?: string;
   originLabel?: string;
@@ -154,6 +157,7 @@ export interface Equipment {
   maintenanceReason?: string;
   maintenanceSentAt?: string;
   maintenanceHistory?: MaintenanceLog[];
+  hasLogisticsControl?: boolean; // Indica se o maquinário participa do Controle de Logística
 }
 
 export interface EquipmentCheckInDetails {
@@ -181,6 +185,7 @@ export interface EquipmentUsage {
   operatorEmail?: string;
   equipmentId: string;
   equipmentNameModel: string;
+  logisticsScheduleId?: string;
   status: 'active' | 'completed';
   workId?: string; // Associated construction work (Obra)
   workName?: string;
@@ -303,13 +308,16 @@ export type LogisticsScheduleStatus = 'programado' | 'em_andamento' | 'concluido
 
 export interface LogisticsSchedule {
   id: string;
+  assetType?: 'vehicle' | 'equipment'; // 'vehicle' (padrão) ou 'equipment' (maquinário)
   vehicleId: string;
   vehicleModelPlate: string;
+  equipmentId?: string;
+  equipmentNameModel?: string;
   complementVehicleId?: string;
   complementVehicleModelPlate?: string;
   allocationType: LogisticsAllocationType;
   scheduleStatus: LogisticsScheduleStatus;
-  isThirdPartyRental: boolean; // Status se o veículo será locado para terceiros
+  isThirdPartyRental: boolean; // Status se o veículo/maquinário será locado para terceiros
   thirdPartyName?: string;     // Nome do terceiro/empresa locatária
   workId?: string;
   workName?: string;

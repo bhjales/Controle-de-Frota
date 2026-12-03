@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS public.equipments (
     "maintenanceReason" TEXT,
     "maintenanceSentAt" TEXT,
     "maintenanceHistory" JSONB DEFAULT '[]'::jsonb,
+    "hasLogisticsControl" BOOLEAN DEFAULT false,
     "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 
@@ -164,6 +165,7 @@ CREATE TABLE IF NOT EXISTS public.equipment_usages (
     "operatorEmail" TEXT,
     "equipmentId" TEXT REFERENCES public.equipments(id) ON DELETE SET NULL,
     "equipmentNameModel" TEXT,
+    "logisticsScheduleId" TEXT,
     status TEXT DEFAULT 'active', -- 'active' ou 'completed'
     "workId" TEXT REFERENCES public.construction_works(id) ON DELETE SET NULL,
     "workName" TEXT,
@@ -255,8 +257,11 @@ CREATE TABLE IF NOT EXISTS public.fuel_dispenses (
 -- ------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.logistics_schedules (
     id TEXT PRIMARY KEY,
+    "assetType" TEXT DEFAULT 'vehicle', -- 'vehicle' ou 'equipment'
     "vehicleId" TEXT REFERENCES public.vehicles(id) ON DELETE CASCADE,
     "vehicleModelPlate" TEXT,
+    "equipmentId" TEXT REFERENCES public.equipments(id) ON DELETE CASCADE,
+    "equipmentNameModel" TEXT,
     "complementVehicleId" TEXT REFERENCES public.vehicles(id) ON DELETE SET NULL,
     "complementVehicleModelPlate" TEXT,
     "allocationType" TEXT NOT NULL DEFAULT 'uso_programado', -- 'uso_programado'
@@ -315,6 +320,10 @@ ALTER TABLE public.equipments ADD COLUMN IF NOT EXISTS "maintenanceReason" TEXT;
 ALTER TABLE public.equipments ADD COLUMN IF NOT EXISTS "maintenanceSentAt" TEXT;
 ALTER TABLE public.equipments ADD COLUMN IF NOT EXISTS "maintenanceHistory" JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE public.equipments ADD COLUMN IF NOT EXISTS "nextOilChangeHours" NUMERIC;
+ALTER TABLE public.equipments ADD COLUMN IF NOT EXISTS "hasLogisticsControl" BOOLEAN DEFAULT false;
+
+-- Atualização na tabela equipment_usages
+ALTER TABLE public.equipment_usages ADD COLUMN IF NOT EXISTS "logisticsScheduleId" TEXT;
 
 -- Atualização na tabela maintenance_logs (Novos campos de Controle Fiscal e Prestador)
 ALTER TABLE public.maintenance_logs ADD COLUMN IF NOT EXISTS "fiscalDocType" TEXT;
@@ -373,6 +382,11 @@ ALTER TABLE public.logistics_schedules ADD COLUMN IF NOT EXISTS "programDescript
 ALTER TABLE public.logistics_schedules ADD COLUMN IF NOT EXISTS "cargoDescription" TEXT;
 ALTER TABLE public.logistics_schedules ADD COLUMN IF NOT EXISTS "complementVehicleId" TEXT;
 ALTER TABLE public.logistics_schedules ADD COLUMN IF NOT EXISTS "complementVehicleModelPlate" TEXT;
+ALTER TABLE public.logistics_schedules ALTER COLUMN "vehicleId" DROP NOT NULL;
+ALTER TABLE public.logistics_schedules ALTER COLUMN "vehicleModelPlate" DROP NOT NULL;
+ALTER TABLE public.logistics_schedules ADD COLUMN IF NOT EXISTS "assetType" TEXT DEFAULT 'vehicle';
+ALTER TABLE public.logistics_schedules ADD COLUMN IF NOT EXISTS "equipmentId" TEXT;
+ALTER TABLE public.logistics_schedules ADD COLUMN IF NOT EXISTS "equipmentNameModel" TEXT;
 
 -- Recarrega o cache de schema do PostgREST/Supabase imediatamente
 NOTIFY pgrst, 'reload schema';
@@ -393,6 +407,7 @@ CREATE INDEX IF NOT EXISTS idx_fuel_dispenses_vehicle ON public.fuel_dispenses("
 CREATE INDEX IF NOT EXISTS idx_fuel_dispenses_type ON public.fuel_dispenses("dispenseType");
 CREATE INDEX IF NOT EXISTS idx_suppliers_cnpj ON public.suppliers(cnpj);
 CREATE INDEX IF NOT EXISTS idx_logistics_vehicle ON public.logistics_schedules("vehicleId");
+CREATE INDEX IF NOT EXISTS idx_logistics_equipment ON public.logistics_schedules("equipmentId");
 CREATE INDEX IF NOT EXISTS idx_logistics_dates ON public.logistics_schedules("startDate", "endDate");
 
 -- ==============================================================================

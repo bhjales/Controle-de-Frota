@@ -187,6 +187,7 @@ export function TvDashboard({
   const availableEquipments = equipments.filter(e => e.status === 'available').length;
   const inUseEquipments = equipments.filter(e => e.status === 'in_use').length;
   const maintenanceEquipments = equipments.filter(e => e.status === 'maintenance').length;
+  const logisticsEnabledEquipments = equipments.filter(e => Boolean(e.hasLogisticsControl)).length;
 
   // Fleet Quantity breakdown by Vehicle Category
   const vehiclesByCategory = useMemo(() => {
@@ -220,16 +221,17 @@ export function TvDashboard({
   const equipmentsByType = useMemo(() => {
     const map = new Map<
       string,
-      { type: string; total: number; available: number; inUse: number; maintenance: number }
+      { type: string; total: number; available: number; inUse: number; maintenance: number; logistics: number }
     >();
 
     equipments.forEach(e => {
       const t = (e.type || 'Outros').trim() || 'Outros';
-      const entry = map.get(t) || { type: t, total: 0, available: 0, inUse: 0, maintenance: 0 };
+      const entry = map.get(t) || { type: t, total: 0, available: 0, inUse: 0, maintenance: 0, logistics: 0 };
       entry.total += 1;
       if (e.status === 'available') entry.available += 1;
       else if (e.status === 'in_use') entry.inUse += 1;
       else if (e.status === 'maintenance') entry.maintenance += 1;
+      if (e.hasLogisticsControl) entry.logistics += 1;
       map.set(t, entry);
     });
 
@@ -579,7 +581,7 @@ export function TvDashboard({
                 <div className="flex items-baseline justify-between font-mono tabular-nums">
                   <span className="text-3xl sm:text-4xl xl:text-5xl font-black text-white leading-none">{activeTrips.length}</span>
                   <span className="text-sm sm:text-base lg:text-lg text-sky-400 font-bold">
-                    {logisticsEnabledVehicles} Logística
+                    {logisticsEnabledVehicles + logisticsEnabledEquipments} Logística
                   </span>
                 </div>
                 <div className="pt-1.5 border-t border-slate-800/80 text-xs sm:text-sm font-mono text-slate-300 truncate">
@@ -695,7 +697,8 @@ export function TvDashboard({
                           <th className="text-right py-1.5 px-2 font-bold text-purple-400">Qtd</th>
                           <th className="text-right py-1.5 px-2 font-bold text-emerald-400">Disp.</th>
                           <th className="text-right py-1.5 px-2 font-bold text-indigo-400">Oper.</th>
-                          <th className="text-right py-1.5 pl-2 font-bold text-amber-400">Manut.</th>
+                          <th className="text-right py-1.5 px-2 font-bold text-amber-400">Manut.</th>
+                          <th className="text-right py-1.5 pl-2 font-bold text-sky-400">Log.</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
@@ -713,8 +716,11 @@ export function TvDashboard({
                             <td className="py-1 px-2 text-right font-bold text-indigo-400">
                               {item.inUse}
                             </td>
-                            <td className="py-1 pl-2 text-right font-bold text-amber-400">
+                            <td className="py-1 px-2 text-right font-bold text-amber-400">
                               {item.maintenance}
+                            </td>
+                            <td className="py-1 pl-2 text-right font-bold text-sky-400">
+                              {item.logistics}
                             </td>
                           </tr>
                         ))}
@@ -765,6 +771,7 @@ export function TvDashboard({
                       schedules: oneWeekLogisticsSchedules,
                       works,
                       vehicles,
+                      equipments,
                       monthYearLabel: oneWeekRangeLabel,
                       monthStartStr: oneWeekStartStr,
                       monthEndStr: oneWeekEndStr,
@@ -785,6 +792,7 @@ export function TvDashboard({
                       schedules: oneWeekLogisticsSchedules,
                       works,
                       vehicles,
+                      equipments,
                       monthYearLabel: oneWeekRangeLabel,
                       monthStartStr: oneWeekStartStr,
                       monthEndStr: oneWeekEndStr,
@@ -879,12 +887,19 @@ export function TvDashboard({
                         >
                           {laneSegments.map(seg => {
                             const { item, startIdx, span, continuesBefore, continuesAfter } = seg;
+                            const isEq = item.assetType === 'equipment' || Boolean(item.equipmentId);
+                            const rawLabel = item.equipmentNameModel || item.vehicleModelPlate;
                             const plate =
-                              item.vehicleModelPlate.match(/\(([^)]+)\)/)?.[1] || item.vehicleId;
-                            const compPlate =
-                              item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] ||
-                              item.complementVehicleId;
-                            const plateDisplay = compPlate ? `${plate}+${compPlate}` : plate;
+                              rawLabel.match(/\(([^)]+)\)/)?.[1] || item.equipmentId || item.vehicleId;
+                            const compPlate = !isEq
+                              ? item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] ||
+                                item.complementVehicleId
+                              : undefined;
+                            const plateDisplay = isEq
+                              ? `Maq. ${plate}`
+                              : compPlate
+                              ? `${plate}+${compPlate}`
+                              : plate;
                             const colorStyle =
                               scheduleColorMap.get(item.id) || SCHEDULE_COLOR_PALETTE[0];
                             const destText = item.isThirdPartyRental
@@ -903,8 +918,8 @@ export function TvDashboard({
                                 } ${
                                   continuesAfter ? 'mr-0 rounded-r-none border-r-4' : 'mr-1.5 rounded-r-lg'
                                 } ${isDense ? 'px-2 py-0.5' : 'px-3 py-1.5'} ${colorStyle.chip}`}
-                                title={`${plate}${compPlate ? ` + ${compPlate} (Complemento)` : ''} | ${item.destinationLabel} (${item.destinationCity}/${item.destinationState}) | ${periodBadge}${
-                                  item.cargoDescription ? ` | Carga: ${item.cargoDescription}` : ''
+                                title={`${isEq ? '[Maquinário] ' : ''}${plate}${compPlate ? ` + ${compPlate} (Complemento)` : ''} | ${item.destinationLabel} (${item.destinationCity}/${item.destinationState}) | ${periodBadge}${
+                                  item.cargoDescription ? ` | ${isEq ? 'Ativ.' : 'Carga'}: ${item.cargoDescription}` : ''
                                 }`}
                               >
                                 <div className="flex items-center justify-between gap-2 min-w-0">
@@ -974,18 +989,21 @@ export function TvDashboard({
                 <span className="text-slate-500">Nenhuma programação ativa para os próximos 7 dias.</span>
               ) : (
                 oneWeekLogisticsSchedules.map(item => {
+                  const isEq = item.assetType === 'equipment' || Boolean(item.equipmentId);
+                  const rawLabel = item.equipmentNameModel || item.vehicleModelPlate;
                   const plate =
-                    item.vehicleModelPlate.match(/\(([^)]+)\)/)?.[1] || item.vehicleId;
-                  const compPlate =
-                    item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] || item.complementVehicleId;
-                  const plateDisplay = compPlate ? `${plate}+${compPlate}` : plate;
+                    rawLabel.match(/\(([^)]+)\)/)?.[1] || item.equipmentId || item.vehicleId;
+                  const compPlate = !isEq
+                    ? item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] || item.complementVehicleId
+                    : undefined;
+                  const plateDisplay = isEq ? `Maq. ${plate}` : compPlate ? `${plate}+${compPlate}` : plate;
                   const colorStyle =
                     scheduleColorMap.get(item.id) || SCHEDULE_COLOR_PALETTE[0];
                   return (
                     <span
                       key={item.id}
                       className="inline-flex items-center gap-1.5 max-w-[340px]"
-                      title={`${item.vehicleModelPlate}${item.complementVehicleModelPlate ? ` + Complemento: ${item.complementVehicleModelPlate}` : ''} -> ${item.destinationLabel} (${item.startDate} até ${item.endDate})`}
+                      title={`${rawLabel}${!isEq && item.complementVehicleModelPlate ? ` + Complemento: ${item.complementVehicleModelPlate}` : ''} -> ${item.destinationLabel} (${item.startDate} até ${item.endDate})`}
                     >
                       <span className={`w-3 h-3 rounded-xs shrink-0 ${colorStyle.dot}`} />
                       <span className="truncate">

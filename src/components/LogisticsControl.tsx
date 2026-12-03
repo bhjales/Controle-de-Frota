@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   Vehicle,
+  Equipment,
   ConstructionWork,
   User,
   LogisticsSchedule,
@@ -31,11 +32,13 @@ import { exportLogisticsCSV, exportLogisticsPDF } from '../utils/logisticsReport
 interface LogisticsControlProps {
   currentUser: User | null;
   vehicles: Vehicle[];
+  equipments?: Equipment[];
   works: ConstructionWork[];
   users: User[];
   schedules: LogisticsSchedule[];
   store: FleetStore;
   onNavigateToVehicles?: () => void;
+  onNavigateToEquipments?: () => void;
 }
 
 const BRAZILIAN_UFS = [
@@ -99,14 +102,19 @@ const STATUS_LABELS: Record<LogisticsScheduleStatus, string> = {
 export function LogisticsControl({
   currentUser,
   vehicles,
+  equipments = [],
   works,
   users,
   schedules,
   store,
-  onNavigateToVehicles
+  onNavigateToVehicles,
+  onNavigateToEquipments
 }: LogisticsControlProps) {
   const canManage = currentUser?.role === 'admin' || currentUser?.role === 'gerencial';
   const todayStr = formatDateISO(new Date());
+
+  const isEquipmentSchedule = (s: LogisticsSchedule) =>
+    s.assetType === 'equipment' || Boolean(s.equipmentId);
 
   // Monitored vehicles (with Controle de Logística enabled)
   const logisticsVehicles = useMemo(
@@ -120,6 +128,12 @@ export function LogisticsControl({
     [logisticsVehicles]
   );
 
+  // Monitored machinery (equipments with Controle de Logística enabled)
+  const logisticsEquipments = useMemo(
+    () => equipments.filter(e => Boolean(e.hasLogisticsControl)),
+    [equipments]
+  );
+
   // Active complement vehicles (carrocerias/reboques) available to pair
   const complementVehicleOptions = useMemo(
     () => vehicles.filter(v => Boolean(v.isComplement) && v.status !== 'inactive' && v.isActive !== false),
@@ -131,7 +145,7 @@ export function LogisticsControl({
     const map = new Map<string, Vehicle>();
     logisticsVehicles.forEach(v => map.set(v.id, v));
     schedules.forEach(s => {
-      if (s.complementVehicleId && !map.has(s.complementVehicleId)) {
+      if (!isEquipmentSchedule(s) && s.complementVehicleId && !map.has(s.complementVehicleId)) {
         const comp = vehicles.find(v => v.id === s.complementVehicleId && v.status !== 'inactive');
         if (comp) map.set(comp.id, comp);
       }
@@ -146,20 +160,27 @@ export function LogisticsControl({
     return new Date(now.getFullYear(), now.getMonth(), 1);
   });
 
-  // Filters
-  const [filterVehicleId, setFilterVehicleId] = useState<string>('all');
+  // Filters ('all' | 'type:vehicle' | 'type:equipment' | 'v:<id>' | 'e:<id>')
+  const [filterAsset, setFilterAsset] = useState<string>('all');
   const [filterLinkType, setFilterLinkType] = useState<'all' | 'obra' | 'livre'>('all');
   const [filterRental, setFilterRental] = useState<'all' | 'rented' | 'own'>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // Quick activate panel when no vehicles or admin wants to add more
+  // Quick activate panel when no assets or admin wants to add more
   const [showEnableVehicles, setShowEnableVehicles] = useState(false);
+
+  // Quick search in Situação Atual cards
+  const [statusAssetSearch, setStatusAssetSearch] = useState('');
 
   // Modal Form states
   const [showModal, setShowModal] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState<LogisticsSchedule | null>(null);
+  const [formAssetType, setFormAssetType] = useState<'vehicle' | 'equipment'>('vehicle');
+  const [formAssetSearch, setFormAssetSearch] = useState('');
+  const [formComplementSearch, setFormComplementSearch] = useState('');
   const [formVehicleId, setFormVehicleId] = useState('');
+  const [formEquipmentId, setFormEquipmentId] = useState('');
   const [formComplementVehicleId, setFormComplementVehicleId] = useState('');
   const [formScheduleStatus, setFormScheduleStatus] = useState<LogisticsScheduleStatus>('programado');
   const [formOriginMode, setFormOriginMode] = useState<'obra' | 'livre'>('livre');
@@ -185,6 +206,46 @@ export function LogisticsControl({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [togglingVehicleId, setTogglingVehicleId] = useState<string | null>(null);
   const [vehicleToggleError, setVehicleToggleError] = useState('');
+
+  const filteredStatusVehicles = useMemo(() => {
+    const q = statusAssetSearch.trim().toLowerCase();
+    if (!q) return monitoredAndCoupledVehicles;
+    return monitoredAndCoupledVehicles.filter(v =>
+      `${v.plate} ${v.brand} ${v.model} ${v.category || ''} ${v.workName || ''}`.toLowerCase().includes(q)
+    );
+  }, [monitoredAndCoupledVehicles, statusAssetSearch]);
+
+  const filteredStatusEquipments = useMemo(() => {
+    const q = statusAssetSearch.trim().toLowerCase();
+    if (!q) return logisticsEquipments;
+    return logisticsEquipments.filter(eq =>
+      `${eq.id} ${eq.brand} ${eq.model} ${eq.type || ''} ${eq.workName || ''}`.toLowerCase().includes(q)
+    );
+  }, [logisticsEquipments, statusAssetSearch]);
+
+  const filteredModalVehicles = useMemo(() => {
+    const q = formAssetSearch.trim().toLowerCase();
+    if (!q) return primaryLogisticsVehicles;
+    return primaryLogisticsVehicles.filter(v =>
+      `${v.plate} ${v.brand} ${v.model} ${v.category || ''} ${v.workName || ''}`.toLowerCase().includes(q)
+    );
+  }, [primaryLogisticsVehicles, formAssetSearch]);
+
+  const filteredModalEquipments = useMemo(() => {
+    const q = formAssetSearch.trim().toLowerCase();
+    if (!q) return logisticsEquipments;
+    return logisticsEquipments.filter(eq =>
+      `${eq.id} ${eq.brand} ${eq.model} ${eq.type || ''} ${eq.workName || ''}`.toLowerCase().includes(q)
+    );
+  }, [logisticsEquipments, formAssetSearch]);
+
+  const filteredModalComplements = useMemo(() => {
+    const q = formComplementSearch.trim().toLowerCase();
+    if (!q) return complementVehicleOptions;
+    return complementVehicleOptions.filter(c =>
+      `${c.plate} ${c.brand} ${c.model} ${c.category || ''} ${c.workName || ''}`.toLowerCase().includes(q)
+    );
+  }, [complementVehicleOptions, formComplementSearch]);
 
   const suggestedCities = useMemo(
     () =>
@@ -233,7 +294,17 @@ export function LogisticsControl({
   const filteredSchedules = useMemo(() => {
     return schedules
       .filter(s => {
-        if (filterVehicleId !== 'all' && s.vehicleId !== filterVehicleId && s.complementVehicleId !== filterVehicleId) return false;
+        const isEq = isEquipmentSchedule(s);
+        if (filterAsset === 'type:vehicle' && isEq) return false;
+        if (filterAsset === 'type:equipment' && !isEq) return false;
+        if (filterAsset.startsWith('v:')) {
+          const targetId = filterAsset.slice(2);
+          if (isEq || (s.vehicleId !== targetId && s.complementVehicleId !== targetId)) return false;
+        }
+        if (filterAsset.startsWith('e:')) {
+          const targetId = filterAsset.slice(2);
+          if (!isEq || s.equipmentId !== targetId) return false;
+        }
         if (filterLinkType === 'obra' && !s.workId) return false;
         if (filterLinkType === 'livre' && Boolean(s.workId)) return false;
         if (filterRental === 'rented' && !s.isThirdPartyRental) return false;
@@ -243,6 +314,7 @@ export function LogisticsControl({
           const q = searchQuery.toLowerCase().trim();
           const match =
             s.vehicleModelPlate.toLowerCase().includes(q) ||
+            (s.equipmentNameModel && s.equipmentNameModel.toLowerCase().includes(q)) ||
             (s.complementVehicleModelPlate && s.complementVehicleModelPlate.toLowerCase().includes(q)) ||
             s.destinationLabel.toLowerCase().includes(q) ||
             s.destinationCity.toLowerCase().includes(q) ||
@@ -261,7 +333,7 @@ export function LogisticsControl({
         return true;
       })
       .sort((a, b) => a.startDate.localeCompare(b.startDate));
-  }, [schedules, filterVehicleId, filterLinkType, filterRental, filterStatus, searchQuery]);
+  }, [schedules, filterAsset, filterLinkType, filterRental, filterStatus, searchQuery]);
 
   // KPI Metrics
   const kpis = useMemo(() => {
@@ -272,41 +344,57 @@ export function LogisticsControl({
       s => s.scheduleStatus !== 'cancelado' && s.startDate <= monthEndStr && s.endDate >= monthStartStr
     );
     const workLinked = activeOrPlanned.filter(s => Boolean(s.workId));
-    const rentedVehicles = new Set(
+    const rentedAssets = new Set(
       activeOrPlanned
         .filter(s => s.isThirdPartyRental || s.allocationType === 'terceiros')
-        .map(s => s.vehicleId)
+        .map(s => (isEquipmentSchedule(s) ? `e:${s.equipmentId}` : `v:${s.vehicleId}`))
     );
+    const totalActiveVehicles = vehicles.filter(v => v.status !== 'inactive').length;
     return {
-      monitoredCount: logisticsVehicles.length,
-      totalActiveVehicles: vehicles.filter(v => v.status !== 'inactive').length,
+      monitoredCount: logisticsVehicles.length + logisticsEquipments.length,
+      monitoredVehiclesCount: logisticsVehicles.length,
+      monitoredEquipmentsCount: logisticsEquipments.length,
+      totalActiveAssets: totalActiveVehicles + equipments.length,
       inMonthCount: inMonth.length,
       workLinkedCount: workLinked.length,
-      rentedCount: rentedVehicles.size
+      rentedCount: rentedAssets.size
     };
-  }, [schedules, logisticsVehicles, vehicles, monthStartStr, monthEndStr]);
+  }, [schedules, logisticsVehicles, logisticsEquipments, vehicles, equipments, monthStartStr, monthEndStr]);
 
-  // Helper: get active/current schedule for a vehicle (or coupled complement) on a given date
-  const getVehicleSchedulesOnDate = (vehicleId: string, dateIso: string) => {
-    return filteredSchedules.filter(
-      s =>
-        (s.vehicleId === vehicleId || s.complementVehicleId === vehicleId) &&
-        s.scheduleStatus !== 'cancelado' &&
-        s.startDate <= dateIso &&
-        s.endDate >= dateIso
-    );
+  // Helper: get active/current schedule for a vehicle or equipment on a given date
+  const getAssetSchedulesOnDate = (assetKind: 'vehicle' | 'equipment', assetId: string, dateIso: string) => {
+    return filteredSchedules.filter(s => {
+      if (s.scheduleStatus === 'cancelado' || s.startDate > dateIso || s.endDate < dateIso) {
+        return false;
+      }
+      if (assetKind === 'equipment') {
+        return isEquipmentSchedule(s) && s.equipmentId === assetId;
+      }
+      return !isEquipmentSchedule(s) && (s.vehicleId === assetId || s.complementVehicleId === assetId);
+    });
   };
 
   // Modal Openers
-  const openCreateModal = (prefillVehicleId?: string, prefillDate?: string) => {
+  const openCreateModal = (prefillVehicleId?: string, prefillDate?: string, prefillEquipmentId?: string) => {
     setEditingSchedule(null);
-    const prefilledVeh = prefillVehicleId ? vehicles.find(v => v.id === prefillVehicleId) : undefined;
-    if (prefilledVeh?.isComplement) {
-      setFormVehicleId(primaryLogisticsVehicles[0]?.id || '');
-      setFormComplementVehicleId(prefilledVeh.id);
-    } else {
-      setFormVehicleId(prefillVehicleId || primaryLogisticsVehicles[0]?.id || '');
+    setFormAssetSearch('');
+    setFormComplementSearch('');
+    if (prefillEquipmentId || (!prefillVehicleId && primaryLogisticsVehicles.length === 0 && logisticsEquipments.length > 0)) {
+      setFormAssetType('equipment');
+      setFormEquipmentId(prefillEquipmentId || logisticsEquipments[0]?.id || '');
+      setFormVehicleId('');
       setFormComplementVehicleId('');
+    } else {
+      setFormAssetType('vehicle');
+      setFormEquipmentId(logisticsEquipments[0]?.id || '');
+      const prefilledVeh = prefillVehicleId ? vehicles.find(v => v.id === prefillVehicleId) : undefined;
+      if (prefilledVeh?.isComplement) {
+        setFormVehicleId(primaryLogisticsVehicles[0]?.id || '');
+        setFormComplementVehicleId(prefilledVeh.id);
+      } else {
+        setFormVehicleId(prefillVehicleId || primaryLogisticsVehicles[0]?.id || '');
+        setFormComplementVehicleId('');
+      }
     }
     setFormScheduleStatus('programado');
     setFormOriginMode('livre');
@@ -333,8 +421,13 @@ export function LogisticsControl({
 
   const openEditModal = (schedule: LogisticsSchedule) => {
     setEditingSchedule(schedule);
-    setFormVehicleId(schedule.vehicleId);
-    setFormComplementVehicleId(schedule.complementVehicleId || '');
+    setFormAssetSearch('');
+    setFormComplementSearch('');
+    const isEq = isEquipmentSchedule(schedule);
+    setFormAssetType(isEq ? 'equipment' : 'vehicle');
+    setFormVehicleId(isEq ? (primaryLogisticsVehicles[0]?.id || '') : schedule.vehicleId);
+    setFormEquipmentId(isEq ? (schedule.equipmentId || '') : (logisticsEquipments[0]?.id || ''));
+    setFormComplementVehicleId(isEq ? '' : (schedule.complementVehicleId || ''));
     setFormScheduleStatus(schedule.scheduleStatus);
     const hasOriginWork = Boolean(schedule.originWorkId);
     setFormOriginMode(hasOriginWork ? 'obra' : 'livre');
@@ -415,8 +508,12 @@ export function LogisticsControl({
     e.preventDefault();
     setFormError('');
 
-    if (!formVehicleId) {
+    if (formAssetType === 'vehicle' && !formVehicleId) {
       setFormError('Selecione um veículo habilitado no Controle de Logística.');
+      return;
+    }
+    if (formAssetType === 'equipment' && !formEquipmentId) {
+      setFormError('Selecione um maquinário habilitado no Controle de Logística.');
       return;
     }
     if (!formStartDate || !formEndDate) {
@@ -457,7 +554,7 @@ export function LogisticsControl({
     }
 
     if (!formCargoDescription.trim()) {
-      setFormError('Informe o que é a carga (ou clique em "Sem carga").');
+      setFormError('Informe o que é a carga / serviço (ou clique em "Sem carga").');
       return;
     }
     if (formIsThirdParty && !formThirdPartyName.trim()) {
@@ -470,8 +567,10 @@ export function LogisticsControl({
     const returnEndDate = addDaysISO(returnStartDate, durationDays - 1);
 
     const buildReturnPayload = () => ({
-      vehicleId: formVehicleId,
-      complementVehicleId: formComplementVehicleId || undefined,
+      assetType: formAssetType,
+      vehicleId: formAssetType === 'vehicle' ? formVehicleId : '',
+      complementVehicleId: formAssetType === 'vehicle' ? (formComplementVehicleId || undefined) : undefined,
+      equipmentId: formAssetType === 'equipment' ? formEquipmentId : undefined,
       allocationType: 'uso_programado' as LogisticsAllocationType,
       scheduleStatus: formScheduleStatus,
       isThirdPartyRental: Boolean(formIsThirdParty),
@@ -498,8 +597,10 @@ export function LogisticsControl({
       const matchedDriver = formDriverId ? users.find(u => u.id === formDriverId) : undefined;
       const res = store.updateLogisticsSchedule({
         ...editingSchedule,
-        vehicleId: formVehicleId,
-        complementVehicleId: formComplementVehicleId || undefined,
+        assetType: formAssetType,
+        vehicleId: formAssetType === 'vehicle' ? formVehicleId : '',
+        complementVehicleId: formAssetType === 'vehicle' ? (formComplementVehicleId || undefined) : undefined,
+        equipmentId: formAssetType === 'equipment' ? formEquipmentId : undefined,
         allocationType: 'uso_programado',
         scheduleStatus: formScheduleStatus,
         isThirdPartyRental: Boolean(formIsThirdParty),
@@ -538,8 +639,10 @@ export function LogisticsControl({
       }
     } else {
       const res = store.addLogisticsSchedule({
-        vehicleId: formVehicleId,
-        complementVehicleId: formComplementVehicleId || undefined,
+        assetType: formAssetType,
+        vehicleId: formAssetType === 'vehicle' ? formVehicleId : '',
+        complementVehicleId: formAssetType === 'vehicle' ? (formComplementVehicleId || undefined) : undefined,
+        equipmentId: formAssetType === 'equipment' ? formEquipmentId : undefined,
         allocationType: 'uso_programado',
         scheduleStatus: formScheduleStatus,
         isThirdPartyRental: Boolean(formIsThirdParty),
@@ -609,12 +712,46 @@ export function LogisticsControl({
     };
   };
 
-  const displayedMatrixVehicles = useMemo(() => {
-    if (filterVehicleId !== 'all') {
-      return monitoredAndCoupledVehicles.filter(v => v.id === filterVehicleId);
+  const displayedMatrixAssets = useMemo(() => {
+    const items: Array<
+      | { kind: 'vehicle'; id: string; code: string; title: string; subtitle?: string; isComplement?: boolean }
+      | { kind: 'equipment'; id: string; code: string; title: string; subtitle?: string; eqType?: string }
+    > = [];
+
+    if (filterAsset === 'all' || filterAsset === 'type:vehicle' || filterAsset.startsWith('v:')) {
+      const filteredVehs = filterAsset.startsWith('v:')
+        ? monitoredAndCoupledVehicles.filter(v => v.id === filterAsset.slice(2))
+        : monitoredAndCoupledVehicles;
+      filteredVehs.forEach(v => {
+        items.push({
+          kind: 'vehicle',
+          id: v.id,
+          code: v.plate,
+          title: `${v.brand} ${v.model}`,
+          subtitle: v.workName,
+          isComplement: v.isComplement
+        });
+      });
     }
-    return monitoredAndCoupledVehicles;
-  }, [monitoredAndCoupledVehicles, filterVehicleId]);
+
+    if (filterAsset === 'all' || filterAsset === 'type:equipment' || filterAsset.startsWith('e:')) {
+      const filteredEqs = filterAsset.startsWith('e:')
+        ? logisticsEquipments.filter(e => e.id === filterAsset.slice(2))
+        : logisticsEquipments;
+      filteredEqs.forEach(eq => {
+        items.push({
+          kind: 'equipment',
+          id: eq.id,
+          code: eq.id,
+          title: `${eq.brand} ${eq.model}`,
+          subtitle: eq.workName,
+          eqType: eq.type
+        });
+      });
+    }
+
+    return items;
+  }, [monitoredAndCoupledVehicles, logisticsEquipments, filterAsset]);
 
   const driversList = useMemo(
     () => users.filter(u => u.isActive && u.role !== 'abastecedor'),
@@ -624,7 +761,7 @@ export function LogisticsControl({
   const handleToggleVehicleLogistics = async (vehicleId: string, enabled: boolean) => {
     setVehicleToggleError('');
     setFeedbackMsg('');
-    setTogglingVehicleId(vehicleId);
+    setTogglingVehicleId(`v:${vehicleId}`);
     try {
       const res = await store.toggleVehicleLogisticsControl(vehicleId, enabled);
       if (res.success && res.synced) {
@@ -637,11 +774,34 @@ export function LogisticsControl({
     }
   };
 
+  const handleToggleEquipmentLogistics = async (equipmentId: string, enabled: boolean) => {
+    setVehicleToggleError('');
+    setFeedbackMsg('');
+    setTogglingVehicleId(`e:${equipmentId}`);
+    try {
+      const res = await store.toggleEquipmentLogisticsControl(equipmentId, enabled);
+      if (res.success && res.synced) {
+        setFeedbackMsg(res.message);
+      } else {
+        setVehicleToggleError(res.message);
+      }
+    } finally {
+      setTogglingVehicleId(null);
+    }
+  };
+
   const buildExportScopeDescription = () => {
     const parts: string[] = [];
-    if (filterVehicleId !== 'all') {
-      const veh = vehicles.find(v => v.id === filterVehicleId);
-      parts.push(`Veículo: ${veh ? `${veh.plate} (${veh.model})` : filterVehicleId}`);
+    if (filterAsset === 'type:vehicle') parts.push('Ativos: Somente Veículos');
+    else if (filterAsset === 'type:equipment') parts.push('Ativos: Somente Maquinários');
+    else if (filterAsset.startsWith('v:')) {
+      const vId = filterAsset.slice(2);
+      const veh = vehicles.find(v => v.id === vId);
+      parts.push(`Veículo: ${veh ? `${veh.plate} (${veh.model})` : vId}`);
+    } else if (filterAsset.startsWith('e:')) {
+      const eId = filterAsset.slice(2);
+      const eq = equipments.find(e => e.id === eId);
+      parts.push(`Maquinário: ${eq ? `${eq.id} (${eq.brand} ${eq.model})` : eId}`);
     }
     if (filterLinkType === 'obra') parts.push('Vínculo: Somente Obras');
     if (filterLinkType === 'livre') parts.push('Vínculo: Destinos Livres');
@@ -659,6 +819,7 @@ export function LogisticsControl({
       schedules: filteredSchedules,
       works,
       vehicles,
+      equipments,
       currentUser,
       monthYearLabel: `${MONTH_NAMES[month]} de ${year}`,
       monthStartStr,
@@ -673,6 +834,7 @@ export function LogisticsControl({
       schedules: filteredSchedules,
       works,
       vehicles,
+      equipments,
       currentUser,
       monthYearLabel: `${MONTH_NAMES[month]} de ${year}`,
       monthStartStr,
@@ -696,7 +858,7 @@ export function LogisticsControl({
             Controle de Logística
           </h2>
           <p className="text-sm text-slate-500">
-            Programação de viagens, permanência de veículos em obras ou cidades, status de locação para terceiros e calendário de destinos.
+            Programação de viagens e movimentações de veículos e maquinários em obras ou cidades, status de locação para terceiros e calendário de destinos.
           </p>
         </div>
 
@@ -728,14 +890,14 @@ export function LogisticsControl({
               onClick={() => setShowEnableVehicles(!showEnableVehicles)}
               className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              Gerenciar Veículos ({logisticsVehicles.length})
+              Gerenciar Frota e Maquinários ({logisticsVehicles.length + logisticsEquipments.length})
             </button>
           )}
           {canManage && (
             <button
               type="button"
               onClick={() => openCreateModal()}
-              disabled={primaryLogisticsVehicles.length === 0}
+              disabled={primaryLogisticsVehicles.length === 0 && logisticsEquipments.length === 0}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:pointer-events-none rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
@@ -768,16 +930,16 @@ export function LogisticsControl({
         </div>
       )}
 
-      {/* Quick Vehicle Logistics Toggle Panel (Admin / Gerencial) */}
+      {/* Quick Vehicle & Equipment Logistics Toggle Panel (Admin / Gerencial) */}
       {showEnableVehicles && canManage && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-5">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Veículos Habilitados para Controle de Logística
+                Veículos e Maquinários Habilitados para Controle de Logística
               </h3>
               <p className="text-xs text-slate-500">
-                Ative ou desative quais veículos da frota participam da programação e do quadro calendário.
+                Ative ou desative quais veículos e maquinários participam da programação e do quadro calendário.
               </p>
             </div>
             <button
@@ -788,43 +950,95 @@ export function LogisticsControl({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {vehicles.filter(v => v.status !== 'inactive').map(v => {
-              const enabled = Boolean(v.hasLogisticsControl);
-              const isBusy = togglingVehicleId === v.id;
-              return (
-                <button
-                  key={v.id}
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => handleToggleVehicleLogistics(v.id, !enabled)}
-                  className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
-                    enabled
-                      ? 'bg-blue-50/60 border-blue-300 text-slate-900'
-                      : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-white'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs font-bold text-slate-900">{v.plate}</span>
-                      {v.isComplement && (
-                        <span className="text-[10px] font-bold px-1.5 py-0 rounded bg-indigo-100 text-indigo-800">
-                          Complemento
-                        </span>
-                      )}
+
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold text-slate-700">
+              Veículos ({vehicles.filter(v => v.status !== 'inactive').length})
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {vehicles.filter(v => v.status !== 'inactive').map(v => {
+                const enabled = Boolean(v.hasLogisticsControl);
+                const isBusy = togglingVehicleId === `v:${v.id}`;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => handleToggleVehicleLogistics(v.id, !enabled)}
+                    className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
+                      enabled
+                        ? 'bg-blue-50/60 border-blue-300 text-slate-900'
+                        : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-white'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-xs font-bold text-slate-900">{v.plate}</span>
+                        {v.isComplement && (
+                          <span className="text-[10px] font-bold px-1.5 py-0 rounded bg-indigo-100 text-indigo-800">
+                            Complemento
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs truncate">{v.brand} {v.model}</div>
                     </div>
-                    <div className="text-xs truncate">{v.brand} {v.model}</div>
-                  </div>
-                  <span className={`text-[11px] font-bold px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${
-                    enabled
-                      ? 'bg-blue-600 text-white border-blue-600'
-                      : 'bg-white text-slate-500 border-slate-200'
-                  }`}>
-                    {isBusy ? 'Salvando...' : enabled ? 'Ativo' : 'Ativar'}
-                  </span>
-                </button>
-              );
-            })}
+                    <span className={`text-[11px] font-bold px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${
+                      enabled
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white text-slate-500 border-slate-200'
+                    }`}>
+                      {isBusy ? 'Salvando...' : enabled ? 'Ativo' : 'Ativar'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2.5 pt-3 border-t border-slate-100">
+            <h4 className="text-xs font-bold text-slate-700">
+              Maquinários ({equipments.length})
+            </h4>
+            {equipments.length === 0 ? (
+              <p className="text-xs text-slate-400">Nenhum maquinário cadastrado no sistema.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {equipments.map(eq => {
+                  const enabled = Boolean(eq.hasLogisticsControl);
+                  const isBusy = togglingVehicleId === `e:${eq.id}`;
+                  return (
+                    <button
+                      key={eq.id}
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleToggleEquipmentLogistics(eq.id, !enabled)}
+                      className={`p-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-60 ${
+                        enabled
+                          ? 'bg-amber-50/70 border-amber-300 text-slate-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-500 hover:bg-white'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-xs font-bold text-slate-900">{eq.id}</span>
+                          <span className="text-[10px] font-bold px-1.5 py-0 rounded bg-amber-100 text-amber-800">
+                            Maquinário
+                          </span>
+                        </div>
+                        <div className="text-xs truncate">{eq.brand} {eq.model} · {eq.type}</div>
+                      </div>
+                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border whitespace-nowrap shrink-0 ${
+                        enabled
+                          ? 'bg-amber-600 text-white border-amber-600'
+                          : 'bg-white text-slate-500 border-slate-200'
+                      }`}>
+                        {isBusy ? 'Salvando...' : enabled ? 'Ativo' : 'Ativar'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -832,11 +1046,13 @@ export function LogisticsControl({
       {/* 4-Column KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1">
-          <span className="text-xs font-medium text-slate-500 block">Veículos Monitorados</span>
+          <span className="text-xs font-medium text-slate-500 block">Ativos Monitorados</span>
           <div className="text-2xl font-bold text-slate-900 tabular-nums font-mono">
-            {kpis.monitoredCount} <span className="text-xs font-normal text-slate-400">/ {kpis.totalActiveVehicles}</span>
+            {kpis.monitoredCount} <span className="text-xs font-normal text-slate-400">/ {kpis.totalActiveAssets}</span>
           </div>
-          <span className="text-xs text-slate-500 block">Com controle de logística ativo</span>
+          <span className="text-xs text-slate-500 block">
+            {kpis.monitoredVehiclesCount} veíc. · {kpis.monitoredEquipmentsCount} maq. na logística
+          </span>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1">
@@ -854,19 +1070,19 @@ export function LogisticsControl({
         <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-1">
           <span className="text-xs font-medium text-slate-500 block">Locados para Terceiros</span>
           <div className="text-2xl font-bold text-violet-700 tabular-nums font-mono">{kpis.rentedCount}</div>
-          <span className="text-xs text-slate-500 block">Veículos em locação externa</span>
+          <span className="text-xs text-slate-500 block">Veículos/maquinários em locação externa</span>
         </div>
       </div>
 
-      {/* Empty State if no vehicles have Logistics Control enabled */}
-      {logisticsVehicles.length === 0 ? (
+      {/* Empty State if no vehicles or equipments have Logistics Control enabled */}
+      {logisticsVehicles.length === 0 && logisticsEquipments.length === 0 ? (
         <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-3">
           <CalendarRange className="w-10 h-10 text-slate-300 mx-auto" />
           <h3 className="text-base font-bold text-slate-900">
-            Nenhum veículo com Controle de Logística habilitado
+            Nenhum veículo ou maquinário com Controle de Logística habilitado
           </h3>
           <p className="text-sm text-slate-500 max-w-lg mx-auto">
-            No cadastro de veículos, marque a opção <strong className="text-slate-700">"Sim, possui Controle de Logística"</strong> para que os veículos apareçam neste módulo e no quadro calendário.
+            No cadastro de veículos ou maquinários, marque a opção <strong className="text-slate-700">"Sim, possui Controle de Logística"</strong> para que os ativos apareçam neste módulo e no quadro calendário.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
             {canManage && (
@@ -875,7 +1091,7 @@ export function LogisticsControl({
                 onClick={() => setShowEnableVehicles(true)}
                 className="px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors cursor-pointer"
               >
-                Habilitar Veículos Agora
+                Habilitar Veículos e Maquinários
               </button>
             )}
             {onNavigateToVehicles && currentUser?.role === 'admin' && (
@@ -887,29 +1103,75 @@ export function LogisticsControl({
                 Ir para Cadastro de Veículos
               </button>
             )}
+            {onNavigateToEquipments && (
+              <button
+                type="button"
+                onClick={onNavigateToEquipments}
+                className="px-4 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
+              >
+                Ir para Cadastro de Maquinários
+              </button>
+            )}
           </div>
         </div>
       ) : (
         <>
-          {/* Current Status Strip per Monitored Vehicle (includes Third-Party Rental Status) */}
+          {/* Current Status Strip per Monitored Asset (Vehicles & Equipments) */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-bold text-slate-900">
-                Situação Atual e Locação para Terceiros ({formatDateBR(todayStr)})
-              </h3>
-              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                <span className="text-emerald-700 font-medium">Uso Programado · Obra</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-blue-700 font-medium">Uso Programado · Descrição Livre</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-violet-700 font-medium">Locado p/ Terceiros</span>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Situação Atual e Locação para Terceiros ({formatDateBR(todayStr)})
+                </h3>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                  <span className="text-emerald-700 font-medium">Uso Programado · Obra</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-blue-700 font-medium">Uso Programado · Descrição Livre</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-violet-700 font-medium">Locado p/ Terceiros</span>
+                </div>
+              </div>
+
+              <div className="relative w-full lg:w-80 shrink-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={statusAssetSearch}
+                  onChange={(e) => setStatusAssetSearch(e.target.value)}
+                  placeholder="Pesquisar veículo ou maquinário..."
+                  aria-label="Pesquisar veículo ou maquinário para programar"
+                  className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:border-blue-500 font-medium text-slate-800"
+                />
+                {statusAssetSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setStatusAssetSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    title="Limpar pesquisa"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
+            {filteredStatusVehicles.length === 0 && filteredStatusEquipments.length === 0 ? (
+              <div className="py-6 text-center text-xs text-slate-500 space-y-2">
+                <p>Nenhum veículo ou maquinário encontrado para "{statusAssetSearch}".</p>
+                <button
+                  type="button"
+                  onClick={() => setStatusAssetSearch('')}
+                  className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                >
+                  Limpar pesquisa
+                </button>
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {monitoredAndCoupledVehicles.map(v => {
+              {filteredStatusVehicles.map(v => {
                 const todaySchedules = schedules.filter(
                   s =>
+                    !isEquipmentSchedule(s) &&
                     (s.vehicleId === v.id || s.complementVehicleId === v.id) &&
                     s.scheduleStatus !== 'cancelado' &&
                     s.scheduleStatus !== 'concluido' &&
@@ -919,6 +1181,7 @@ export function LogisticsControl({
                 const nextSchedule = schedules
                   .filter(
                     s =>
+                      !isEquipmentSchedule(s) &&
                       (s.vehicleId === v.id || s.complementVehicleId === v.id) &&
                       s.scheduleStatus !== 'cancelado' &&
                       s.scheduleStatus !== 'concluido' &&
@@ -932,7 +1195,7 @@ export function LogisticsControl({
 
                 return (
                   <div
-                    key={v.id}
+                    key={`v-${v.id}`}
                     className={`border rounded-xl p-3.5 flex flex-col justify-between gap-2.5 ${
                       isRented
                         ? 'bg-violet-50/50 border-violet-200'
@@ -1041,7 +1304,108 @@ export function LogisticsControl({
                   </div>
                 );
               })}
+
+              {filteredStatusEquipments.map(eq => {
+                const todaySchedules = schedules.filter(
+                  s =>
+                    isEquipmentSchedule(s) &&
+                    s.equipmentId === eq.id &&
+                    s.scheduleStatus !== 'cancelado' &&
+                    s.scheduleStatus !== 'concluido' &&
+                    s.startDate <= todayStr &&
+                    s.endDate >= todayStr
+                );
+                const nextSchedule = schedules
+                  .filter(
+                    s =>
+                      isEquipmentSchedule(s) &&
+                      s.equipmentId === eq.id &&
+                      s.scheduleStatus !== 'cancelado' &&
+                      s.scheduleStatus !== 'concluido' &&
+                      s.startDate > todayStr
+                  )
+                  .sort((a, b) => a.startDate.localeCompare(b.startDate))[0];
+
+                const activeS = todaySchedules[0];
+                const isRented = Boolean(activeS?.isThirdPartyRental || activeS?.allocationType === 'terceiros');
+
+                return (
+                  <div
+                    key={`e-${eq.id}`}
+                    className={`border rounded-xl p-3.5 flex flex-col justify-between gap-2.5 ${
+                      isRented
+                        ? 'bg-violet-50/50 border-violet-200'
+                        : activeS
+                        ? 'bg-amber-50/40 border-amber-200'
+                        : 'bg-white border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-mono font-bold text-xs text-slate-900">{eq.id}</span>
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                            Maquinário
+                          </span>
+                          <span className="text-xs font-semibold text-slate-700 truncate">{eq.brand} {eq.model}</span>
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1 space-y-0.5">
+                          {activeS ? (
+                            isRented ? (
+                              <>
+                                <div className="text-violet-800 font-semibold">
+                                  Locado para Terceiros: {activeS.thirdPartyName || activeS.destinationLabel} ({activeS.destinationCity}/{activeS.destinationState})
+                                </div>
+                                {activeS.cargoDescription && (
+                                  <div className="text-[11px] text-slate-600">Atividade: {activeS.cargoDescription}</div>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <div className="text-slate-700 font-medium">
+                                  {ALLOCATION_LABELS[activeS.allocationType]}: {activeS.workName || activeS.programDescription || activeS.destinationLabel} ({activeS.destinationCity}/{activeS.destinationState})
+                                </div>
+                                {activeS.cargoDescription && (
+                                  <div className="text-[11px] text-slate-600">Atividade: {activeS.cargoDescription}</div>
+                                )}
+                              </>
+                            )
+                          ) : nextSchedule ? (
+                            <span>
+                              Próximo destino ({formatDateBR(nextSchedule.startDate)}): {nextSchedule.destinationCity}/{nextSchedule.destinationState}
+                            </span>
+                          ) : (
+                            <span>Disponível na base · Sem destino ativo hoje</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {canManage && (
+                        <button
+                          type="button"
+                          onClick={() => openCreateModal(undefined, todayStr, eq.id)}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          Programar
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 pt-2 border-t border-slate-100 tabular-nums">
+                      <span>
+                        {activeS
+                          ? `Período: ${formatDateBR(activeS.startDate)} a ${formatDateBR(activeS.endDate)}`
+                          : 'Aguardando programação'}
+                      </span>
+                      <span className={`font-semibold ${isRented ? 'text-violet-700' : activeS ? 'text-emerald-700' : 'text-slate-400'}`}>
+                        {isRented ? 'Terceiros' : activeS ? 'Uso Próprio' : 'Livre'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
+            )}
           </div>
 
           {/* Toolbar: View Switcher + Month Controls + Filters */}
@@ -1059,7 +1423,7 @@ export function LogisticsControl({
                   }`}
                 >
                   <Columns className="w-3.5 h-3.5" />
-                  Quadro por Veículo
+                  Quadro por Frota
                 </button>
                 <button
                   type="button"
@@ -1137,16 +1501,35 @@ export function LogisticsControl({
               </div>
 
               <select
-                value={filterVehicleId}
-                onChange={(e) => setFilterVehicleId(e.target.value)}
+                value={filterAsset}
+                onChange={(e) => setFilterAsset(e.target.value)}
                 className="px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none font-medium text-slate-700 cursor-pointer"
               >
-                <option value="all">Todos os Veículos ({monitoredAndCoupledVehicles.length})</option>
-                {monitoredAndCoupledVehicles.map(v => (
-                  <option key={v.id} value={v.id}>
-                    {v.plate} - {v.brand} {v.model}{v.isComplement ? ' (Complemento)' : ''}
-                  </option>
-                ))}
+                <option value="all">Toda a Frota Monitorada ({monitoredAndCoupledVehicles.length + logisticsEquipments.length})</option>
+                {monitoredAndCoupledVehicles.length > 0 && (
+                  <option value="type:vehicle">Somente Veículos ({monitoredAndCoupledVehicles.length})</option>
+                )}
+                {logisticsEquipments.length > 0 && (
+                  <option value="type:equipment">Somente Maquinários ({logisticsEquipments.length})</option>
+                )}
+                {monitoredAndCoupledVehicles.length > 0 && (
+                  <optgroup label="Veículos">
+                    {monitoredAndCoupledVehicles.map(v => (
+                      <option key={`v:${v.id}`} value={`v:${v.id}`}>
+                        {v.plate} - {v.brand} {v.model}{v.isComplement ? ' (Complemento)' : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {logisticsEquipments.length > 0 && (
+                  <optgroup label="Maquinários">
+                    {logisticsEquipments.map(eq => (
+                      <option key={`e:${eq.id}`} value={`e:${eq.id}`}>
+                        {eq.id} - {eq.brand} {eq.model} ({eq.type})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
               </select>
 
               <select
@@ -1183,15 +1566,15 @@ export function LogisticsControl({
             </div>
           </div>
 
-          {/* VIEW 1: QUADRO CALENDÁRIO POR VEÍCULO (MATRIZ VEÍCULOS × DIAS) */}
+          {/* VIEW 1: QUADRO CALENDÁRIO POR VEÍCULO E MAQUINÁRIO (MATRIZ FROTA × DIAS) */}
           {viewMode === 'matrix' && (
             <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200">
-                      <th className="sticky left-0 z-10 bg-slate-50 text-left px-4 py-3 font-bold text-slate-700 border-r border-slate-200 min-w-[200px]">
-                        Veículo / Frota
+                      <th className="sticky left-0 z-10 bg-slate-50 text-left px-4 py-3 font-bold text-slate-700 border-r border-slate-200 min-w-[205px]">
+                        Veículo / Maquinário
                       </th>
                       {monthDays.map(d => {
                         const isToday = d.iso === todayStr;
@@ -1214,49 +1597,59 @@ export function LogisticsControl({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {displayedMatrixVehicles.map(vehicle => (
-                      <tr key={vehicle.id} className="hover:bg-slate-50/40">
+                    {displayedMatrixAssets.map(asset => (
+                      <tr key={`${asset.kind}:${asset.id}`} className="hover:bg-slate-50/40">
                         <td className="sticky left-0 z-10 bg-white px-4 py-3 border-r border-slate-200 align-top">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-mono font-bold text-slate-900 text-xs">{vehicle.plate}</span>
-                            {vehicle.isComplement && (
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono font-bold text-slate-900 text-xs">{asset.code}</span>
+                            {asset.kind === 'equipment' && (
+                              <span className="text-[9px] font-bold px-1.5 py-0 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                Maq.
+                              </span>
+                            )}
+                            {asset.kind === 'vehicle' && asset.isComplement && (
                               <span className="text-[9px] font-bold px-1.5 py-0 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
                                 Comp.
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] text-slate-600 truncate max-w-[170px]">
-                            {vehicle.brand} {vehicle.model}
+                          <div className="text-[11px] text-slate-600 truncate max-w-[175px]">
+                            {asset.title}
                           </div>
-                          {vehicle.workName && (
-                            <div className="text-[10px] text-slate-400 truncate max-w-[170px] mt-0.5">
-                              Base: {vehicle.workName}
+                          {asset.subtitle && (
+                            <div className="text-[10px] text-slate-400 truncate max-w-[175px] mt-0.5">
+                              Base: {asset.subtitle}
                             </div>
                           )}
                         </td>
 
                         {monthDays.map(d => {
-                          const dayItems = getVehicleSchedulesOnDate(vehicle.id, d.iso);
+                          const dayItems = getAssetSchedulesOnDate(asset.kind, asset.id, d.iso);
                           const isToday = d.iso === todayStr;
                           return (
                             <td
                               key={d.iso}
                               onClick={() => {
                                 if (dayItems.length === 0 && canManage) {
-                                  openCreateModal(vehicle.id, d.iso);
+                                  if (asset.kind === 'equipment') {
+                                    openCreateModal(undefined, d.iso, asset.id);
+                                  } else {
+                                    openCreateModal(asset.id, d.iso);
+                                  }
                                 }
                               }}
                               className={`p-1 border-r border-slate-100 align-top h-[64px] transition-colors ${
                                 isToday ? 'bg-blue-50/30' : d.isWeekend ? 'bg-slate-50/60' : ''
                               } ${dayItems.length === 0 && canManage ? 'hover:bg-blue-50/60 cursor-pointer' : ''}`}
-                              title={dayItems.length === 0 && canManage ? `Clique para programar ${vehicle.plate} em ${formatDateBR(d.iso)}` : undefined}
+                              title={dayItems.length === 0 && canManage ? `Clique para programar ${asset.code} em ${formatDateBR(d.iso)}` : undefined}
                             >
                               <div className="space-y-1">
                                 {dayItems.map(item => {
                                   const st = getScheduleVisualStyle(item);
-                                  const isComplementRow = item.complementVehicleId === vehicle.id;
+                                  const isComplementRow = asset.kind === 'vehicle' && item.complementVehicleId === asset.id;
                                   const truckPlate = item.vehicleModelPlate.match(/\(([^)]+)\)/)?.[1] || item.vehicleModelPlate;
                                   const compPlate = item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] || item.complementVehicleModelPlate;
+                                  const displayAssetTitle = item.equipmentNameModel || item.vehicleModelPlate;
                                   return (
                                     <button
                                       key={item.id}
@@ -1266,7 +1659,7 @@ export function LogisticsControl({
                                         if (canManage) openEditModal(item);
                                       }}
                                       className={`w-full text-left px-1.5 py-1 rounded border text-[10px] leading-tight transition-opacity hover:opacity-90 ${st.bg} ${canManage ? 'cursor-pointer' : 'cursor-default'}`}
-                                      title={`${item.vehicleModelPlate}${item.complementVehicleModelPlate ? ` + Complemento: ${item.complementVehicleModelPlate}` : ''} | ${ALLOCATION_LABELS[item.allocationType]}: ${item.workName || item.programDescription || item.destinationLabel} (${item.destinationCity}/${item.destinationState})${item.cargoDescription ? ` | Carga: ${item.cargoDescription}` : ''}${item.isThirdPartyRental && item.thirdPartyName ? ` | Locado para: ${item.thirdPartyName}` : ''}`}
+                                      title={`${displayAssetTitle}${item.complementVehicleModelPlate ? ` + Complemento: ${item.complementVehicleModelPlate}` : ''} | ${ALLOCATION_LABELS[item.allocationType]}: ${item.workName || item.programDescription || item.destinationLabel} (${item.destinationCity}/${item.destinationState})${item.cargoDescription ? ` | Carga/Serv.: ${item.cargoDescription}` : ''}${item.isThirdPartyRental && item.thirdPartyName ? ` | Locado para: ${item.thirdPartyName}` : ''}`}
                                     >
                                       <div className="font-bold truncate">
                                         {item.isThirdPartyRental
@@ -1347,17 +1740,20 @@ export function LogisticsControl({
                       <div className="space-y-1 overflow-y-auto max-h-[115px]">
                         {daySchedules.map(item => {
                           const st = getScheduleVisualStyle(item);
-                          const plate = item.vehicleModelPlate.match(/\(([^)]+)\)/)?.[1] || item.vehicleId;
-                          const compPlate = item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] || item.complementVehicleId;
+                          const isEq = isEquipmentSchedule(item);
+                          const rawName = item.equipmentNameModel || item.vehicleModelPlate;
+                          const plate = rawName.match(/\(([^)]+)\)/)?.[1] || item.equipmentId || item.vehicleId;
+                          const compPlate = !isEq ? (item.complementVehicleModelPlate?.match(/\(([^)]+)\)/)?.[1] || item.complementVehicleId) : undefined;
                           return (
                             <button
                               key={item.id}
                               type="button"
                               onClick={() => { if (canManage) openEditModal(item); }}
                               className={`w-full text-left px-2 py-1 rounded border text-[10px] leading-tight ${st.bg} ${canManage ? 'cursor-pointer' : 'cursor-default'}`}
-                              title={`${plate}${compPlate ? ` + ${compPlate} (Complemento)` : ''} - ${item.workName || item.programDescription || item.destinationLabel} (${item.destinationCity}/${item.destinationState})${item.cargoDescription ? ` | Carga: ${item.cargoDescription}` : ''}`}
+                              title={`${isEq ? '[Maquinário] ' : ''}${plate}${compPlate ? ` + ${compPlate} (Complemento)` : ''} - ${item.workName || item.programDescription || item.destinationLabel} (${item.destinationCity}/${item.destinationState})${item.cargoDescription ? ` | Carga: ${item.cargoDescription}` : ''}`}
                             >
                               <div className="font-bold truncate">
+                                {isEq && <span className="text-amber-800 mr-1">[Maq]</span>}
                                 <span className="font-mono">
                                   {plate}
                                   {compPlate && <span className="text-indigo-700"> + {compPlate}</span>}
@@ -1410,7 +1806,7 @@ export function LogisticsControl({
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                        <th className="px-4 py-3">Veículo</th>
+                        <th className="px-4 py-3">Veículo / Maquinário</th>
                         <th className="px-4 py-3">Finalidade & Locação</th>
                         <th className="px-4 py-3">Origem</th>
                         <th className="px-4 py-3">Destino & Carga</th>
@@ -1423,11 +1819,19 @@ export function LogisticsControl({
                       {filteredSchedules.map(item => {
                         const st = getScheduleVisualStyle(item);
                         const daysCount = getDaysDiff(item.startDate, item.endDate);
+                        const isEq = isEquipmentSchedule(item);
                         return (
                           <tr key={item.id} className="hover:bg-slate-50/70">
                             <td className="px-4 py-3 font-semibold text-slate-900">
-                              <div>{item.vehicleModelPlate}</div>
-                              {item.complementVehicleModelPlate && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {isEq && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                    Maquinário
+                                  </span>
+                                )}
+                                <span>{item.equipmentNameModel || item.vehicleModelPlate}</span>
+                              </div>
+                              {!isEq && item.complementVehicleModelPlate && (
                                 <div className="text-[11px] font-semibold text-indigo-700 flex items-center gap-1 mt-0.5">
                                   <Link2 className="w-3 h-3 shrink-0" />
                                   <span>+ Comp.: {item.complementVehicleModelPlate}</span>
@@ -1435,7 +1839,7 @@ export function LogisticsControl({
                               )}
                               {item.driverName && (
                                 <div className="text-[11px] font-normal text-slate-500 mt-0.5">
-                                  Condutor: {item.driverName}
+                                  {isEq ? 'Operador' : 'Condutor'}: {item.driverName}
                                 </div>
                               )}
                             </td>
@@ -1576,24 +1980,241 @@ export function LogisticsControl({
                 ))}
               </datalist>
 
-              {/* Vehicle, Coupled Complement & Status */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">Veículo Principal (Não Complemento) *</label>
-                  <select
-                    value={formVehicleId}
-                    onChange={(e) => setFormVehicleId(e.target.value)}
-                    className="w-full px-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:border-blue-500 font-semibold text-slate-800"
-                    required
-                  >
-                    <option value="">Selecione um veículo...</option>
-                    {primaryLogisticsVehicles.map(v => (
-                      <option key={v.id} value={v.id}>
-                        [{v.plate}] {v.brand} {v.model}
-                      </option>
-                    ))}
-                  </select>
+              {/* Asset Type Switcher (Veículo / Maquinário) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="block text-xs font-bold text-slate-800">Tipo de Ativo Programado *</span>
+                  <span className="text-[11px] text-slate-500">Escolha se a programação é para um veículo ou maquinário.</span>
                 </div>
+                <div className="flex items-center gap-1 p-1 bg-white border border-slate-200 rounded-lg self-start shrink-0">
+                  <button
+                    type="button"
+                    disabled={primaryLogisticsVehicles.length === 0}
+                    onClick={() => {
+                      setFormAssetType('vehicle');
+                      setFormAssetSearch('');
+                      if (!formVehicleId && primaryLogisticsVehicles[0]) {
+                        setFormVehicleId(primaryLogisticsVehicles[0].id);
+                      }
+                    }}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-40 ${
+                      formAssetType === 'vehicle' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Veículo ({primaryLogisticsVehicles.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={logisticsEquipments.length === 0}
+                    onClick={() => {
+                      setFormAssetType('equipment');
+                      setFormAssetSearch('');
+                      setFormComplementSearch('');
+                      setFormComplementVehicleId('');
+                      if (!formEquipmentId && logisticsEquipments[0]) {
+                        setFormEquipmentId(logisticsEquipments[0].id);
+                      }
+                    }}
+                    className={`px-3 py-1 text-xs font-semibold rounded-md cursor-pointer disabled:opacity-40 ${
+                      formAssetType === 'equipment' ? 'bg-amber-600 text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Maquinário ({logisticsEquipments.length})
+                  </button>
+                </div>
+              </div>
+
+              {/* Vehicle/Equipment, Coupled Complement & Status */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {formAssetType === 'vehicle' ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-slate-700">Veículo Principal (Não Complemento) *</label>
+                      {formAssetSearch.trim() && (
+                        <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                          {filteredModalVehicles.length} / {primaryLogisticsVehicles.length}
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={formAssetSearch}
+                        onChange={(e) => setFormAssetSearch(e.target.value)}
+                        placeholder="Pesquisar veículo (placa, modelo, marca ou obra)..."
+                        aria-label="Pesquisar veículo para programação"
+                        className="w-full pl-8 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:border-blue-500 font-medium text-slate-800"
+                      />
+                      {formAssetSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setFormAssetSearch('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          title="Limpar pesquisa de veículo"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {formAssetSearch.trim() ? (
+                      <div className="border border-slate-200 rounded-xl bg-white max-h-40 overflow-y-auto divide-y divide-slate-100">
+                        {filteredModalVehicles.length === 0 ? (
+                          <div className="p-3 text-center text-xs text-slate-500">
+                            Nenhum veículo encontrado para "{formAssetSearch}".
+                          </div>
+                        ) : (
+                          filteredModalVehicles.map(v => {
+                            const isSelected = formVehicleId === v.id;
+                            return (
+                              <button
+                                key={v.id}
+                                type="button"
+                                onClick={() => {
+                                  setFormVehicleId(v.id);
+                                  setFormAssetSearch('');
+                                }}
+                                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-blue-50 text-blue-950 font-semibold'
+                                    : 'hover:bg-slate-50 text-slate-700'
+                                }`}
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="font-mono font-bold text-slate-900 mr-1.5">[{v.plate}]</span>
+                                  <span>{v.brand} {v.model}</span>
+                                  {v.workName && (
+                                    <span className="text-[11px] text-slate-400 ml-1.5">· {v.workName}</span>
+                                  )}
+                                </div>
+                                {isSelected && (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    ) : (
+                      <select
+                        value={formVehicleId}
+                        onChange={(e) => setFormVehicleId(e.target.value)}
+                        className="w-full px-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:border-blue-500 font-semibold text-slate-800"
+                        required
+                      >
+                        <option value="">Selecione um veículo...</option>
+                        {primaryLogisticsVehicles.map(v => (
+                          <option key={v.id} value={v.id}>
+                            [{v.plate}] {v.brand} {v.model}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {formAssetSearch.trim() && formVehicleId && (() => {
+                      const sel = primaryLogisticsVehicles.find(v => v.id === formVehicleId);
+                      return sel ? (
+                        <div className="text-[11px] text-blue-800 bg-blue-50/70 border border-blue-200 rounded-lg px-2.5 py-1.5 font-medium truncate">
+                          Selecionado: <span className="font-mono font-bold">{sel.plate}</span> · {sel.brand} {sel.model}
+                        </div>
+                      ) : null;
+                    })()}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-slate-700">Maquinário Habilitado *</label>
+                      {formAssetSearch.trim() && (
+                        <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                          {filteredModalEquipments.length} / {logisticsEquipments.length}
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={formAssetSearch}
+                        onChange={(e) => setFormAssetSearch(e.target.value)}
+                        placeholder="Pesquisar maquinário (ID, modelo, marca ou tipo)..."
+                        aria-label="Pesquisar maquinário para programação"
+                        className="w-full pl-8 pr-8 py-2 text-xs bg-amber-50/40 border border-amber-200 rounded-xl outline-none focus:bg-white focus:border-amber-500 font-medium text-slate-800"
+                      />
+                      {formAssetSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setFormAssetSearch('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          title="Limpar pesquisa de maquinário"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {formAssetSearch.trim() ? (
+                      <div className="border border-amber-200 rounded-xl bg-white max-h-40 overflow-y-auto divide-y divide-slate-100">
+                        {filteredModalEquipments.length === 0 ? (
+                          <div className="p-3 text-center text-xs text-slate-500">
+                            Nenhum maquinário encontrado para "{formAssetSearch}".
+                          </div>
+                        ) : (
+                          filteredModalEquipments.map(eq => {
+                            const isSelected = formEquipmentId === eq.id;
+                            return (
+                              <button
+                                key={eq.id}
+                                type="button"
+                                onClick={() => {
+                                  setFormEquipmentId(eq.id);
+                                  setFormAssetSearch('');
+                                }}
+                                className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-amber-50 text-amber-950 font-semibold'
+                                    : 'hover:bg-slate-50 text-slate-700'
+                                }`}
+                              >
+                                <div className="min-w-0 truncate">
+                                  <span className="font-mono font-bold text-slate-900 mr-1.5">[{eq.id}]</span>
+                                  <span>{eq.brand} {eq.model}</span>
+                                  <span className="text-[11px] text-slate-400 ml-1.5">· {eq.type}</span>
+                                </div>
+                                {isSelected && (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    ) : (
+                      <select
+                        value={formEquipmentId}
+                        onChange={(e) => setFormEquipmentId(e.target.value)}
+                        className="w-full px-3 py-2.5 text-xs bg-amber-50/50 border border-amber-200 rounded-xl outline-none focus:bg-white focus:border-amber-500 font-semibold text-slate-800"
+                        required
+                      >
+                        <option value="">Selecione um maquinário...</option>
+                        {logisticsEquipments.map(eq => (
+                          <option key={eq.id} value={eq.id}>
+                            [{eq.id}] {eq.brand} {eq.model} ({eq.type})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {formAssetSearch.trim() && formEquipmentId && (() => {
+                      const sel = logisticsEquipments.find(eq => eq.id === formEquipmentId);
+                      return sel ? (
+                        <div className="text-[11px] text-amber-900 bg-amber-50/70 border border-amber-200 rounded-lg px-2.5 py-1.5 font-medium truncate">
+                          Selecionado: <span className="font-mono font-bold">{sel.id}</span> · {sel.brand} {sel.model}
+                        </div>
+                      ) : null;
+                    })()}
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700">Status da Programação *</label>
@@ -1609,27 +2230,52 @@ export function LogisticsControl({
                   </select>
                 </div>
 
-                <div className="sm:col-span-2 bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-1.5">
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
-                    <Link2 className="w-3.5 h-3.5 text-indigo-600" />
-                    <span>Complemento / Carroceria Acoplada (Opcional)</span>
-                  </label>
-                  <select
-                    value={formComplementVehicleId}
-                    onChange={(e) => setFormComplementVehicleId(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-white border border-indigo-200 rounded-xl outline-none focus:border-indigo-500 font-semibold text-slate-800"
-                  >
-                    <option value="">Sem complemento (apenas o veículo principal)</option>
-                    {complementVehicleOptions.map(c => (
-                      <option key={c.id} value={c.id}>
-                        [{c.plate}] {c.brand} {c.model} — Complemento
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-indigo-800">
-                    Quando acoplado, tanto o veículo principal quanto o complemento aparecem juntos nas agendas e relatórios de logística.
-                  </p>
-                </div>
+                {formAssetType === 'vehicle' && (
+                  <div className="sm:col-span-2 bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                        <Link2 className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Complemento / Carroceria Acoplada (Opcional)</span>
+                      </label>
+                      {complementVehicleOptions.length > 0 && (
+                        <div className="relative sm:w-64">
+                          <Search className="w-3.5 h-3.5 text-indigo-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={formComplementSearch}
+                            onChange={(e) => setFormComplementSearch(e.target.value)}
+                            placeholder="Pesquisar complemento..."
+                            className="w-full pl-8 pr-7 py-1.5 text-[11px] bg-white border border-indigo-200 rounded-lg outline-none focus:border-indigo-500 font-medium text-slate-800"
+                          />
+                          {formComplementSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setFormComplementSearch('')}
+                              className="absolute right-2 top-1/2 -translate-y-1/2 text-indigo-400 hover:text-indigo-700 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <select
+                      value={formComplementVehicleId}
+                      onChange={(e) => setFormComplementVehicleId(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-white border border-indigo-200 rounded-xl outline-none focus:border-indigo-500 font-semibold text-slate-800"
+                    >
+                      <option value="">Sem complemento (apenas o veículo principal)</option>
+                      {filteredModalComplements.map(c => (
+                        <option key={c.id} value={c.id}>
+                          [{c.plate}] {c.brand} {c.model} — Complemento
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-indigo-800">
+                      Quando acoplado, tanto o veículo principal quanto o complemento aparecem juntos nas agendas e relatórios de logística.
+                    </p>
+                  </div>
+                )}
               </div>
 
               {/* Allocation Type — Apenas "Uso Programado" */}
@@ -1960,23 +2606,29 @@ export function LogisticsControl({
                 )}
               </div>
 
-              {/* O que é a carga? */}
+              {/* O que é a carga / atividade? */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-bold text-slate-700">O que é a carga? *</label>
+                  <label className="block text-xs font-bold text-slate-700">
+                    {formAssetType === 'equipment' ? 'Serviço / Atividade do Maquinário *' : 'O que é a carga? *'}
+                  </label>
                   <button
                     type="button"
-                    onClick={() => setFormCargoDescription('Sem carga (apenas deslocamento)')}
+                    onClick={() => setFormCargoDescription(formAssetType === 'equipment' ? 'Mobilização / Operação em obra' : 'Sem carga (apenas deslocamento)')}
                     className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
                   >
-                    Sem carga
+                    {formAssetType === 'equipment' ? 'Mobilização padrão' : 'Sem carga'}
                   </button>
                 </div>
                 <input
                   type="text"
                   value={formCargoDescription}
                   onChange={(e) => setFormCargoDescription(e.target.value)}
-                  placeholder="Ex: Cimento, ferragens, tubulação, ferramentas, equipamento ou sem carga..."
+                  placeholder={
+                    formAssetType === 'equipment'
+                      ? 'Ex: Terraplanagem, escavação de valas, carregamento, compactação...'
+                      : 'Ex: Cimento, ferragens, tubulação, ferramentas, equipamento ou sem carga...'
+                  }
                   className="w-full px-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl outline-none focus:bg-white focus:border-blue-500 font-medium"
                   required
                 />
@@ -1990,7 +2642,7 @@ export function LogisticsControl({
                       Status de Locação para Terceiros *
                     </label>
                     <p className="text-[11px] text-slate-600">
-                      Indique se este veículo será locado para terceiros durante este período.
+                      Indique se este {formAssetType === 'equipment' ? 'maquinário' : 'veículo'} será locado para terceiros durante este período.
                     </p>
                   </div>
                   <div className="flex items-center gap-1 p-1 bg-white border border-violet-200 rounded-lg self-start">
@@ -2032,10 +2684,12 @@ export function LogisticsControl({
                 )}
               </div>
 
-              {/* Driver & Notes */}
+              {/* Driver / Operator & Notes */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-slate-700">Motorista Responsável (Opcional)</label>
+                  <label className="block text-xs font-bold text-slate-700">
+                    {formAssetType === 'equipment' ? 'Operador Responsável (Opcional)' : 'Motorista Responsável (Opcional)'}
+                  </label>
                   <select
                     value={formDriverId}
                     onChange={(e) => setFormDriverId(e.target.value)}

@@ -41,6 +41,8 @@ export function DriverTrips({ vehicles, trips, currentUser, store, works = [], l
     return logisticsSchedules
       .filter(
         s =>
+          s.assetType !== 'equipment' &&
+          !s.equipmentId &&
           s.driverId === currentUser.id &&
           (s.scheduleStatus === 'programado' || s.scheduleStatus === 'em_andamento') &&
           !linkedScheduleIds.has(s.id)

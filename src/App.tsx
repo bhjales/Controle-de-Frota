@@ -453,6 +453,7 @@ export default function App() {
                 equipmentUsages={equipmentUsages}
                 store={store}
                 works={works}
+                logisticsSchedules={logisticsSchedules}
               />
             )}
 
@@ -496,11 +497,13 @@ export default function App() {
               <LogisticsControl
                 currentUser={currentUser}
                 vehicles={vehicles}
+                equipments={equipments}
                 works={works}
                 users={users}
                 schedules={logisticsSchedules}
                 store={store}
                 onNavigateToVehicles={() => setActiveTab('vehicles')}
+                onNavigateToEquipments={() => setActiveTab('equipments')}
               />
             )}
 
